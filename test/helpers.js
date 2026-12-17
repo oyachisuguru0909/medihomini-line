@@ -38,9 +38,16 @@ export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotI
   const fn = async (url, init = {}) => {
     const u = new URL(url);
     const call = { url: String(url), path: u.pathname, method: init.method ?? 'GET', init };
-    call.body = init.body ? JSON.parse(init.body) : undefined;
+    const isJson = String(init.headers?.['Content-Type'] ?? '').includes('json');
+    call.body = init.body ? (isJson ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body))) : undefined;
     calls.push(call);
-    if (u.pathname === '/v2/bot/message/reply') return json({});
+    if (u.pathname === '/v2/bot/message/reply' || u.pathname === '/v2/bot/message/push') return json({});
+    if (u.pathname === '/oauth2/v2.1/verify') {
+      // にせのIDトークンは「id-ユーザーID」。それ以外は本物でない扱い
+      const userId = call.body.id_token?.startsWith('id-') ? call.body.id_token.slice(3) : null;
+      if (!userId) return json({ error: 'invalid_request', error_description: 'Invalid IdToken.' }, 400);
+      return json({ iss: 'https://access.line.me', sub: userId, aud: call.body.client_id, name: profiles[userId] });
+    }
     if (u.pathname.startsWith('/v2/bot/profile/')) {
       const id = decodeURIComponent(u.pathname.split('/').pop());
       if (failProfile || !(id in profiles)) return json({ message: 'Not found' }, 404);
@@ -55,5 +62,6 @@ export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotI
   };
   fn.calls = calls;
   fn.replies = () => calls.filter((c) => c.path === '/v2/bot/message/reply').map((c) => c.body.messages);
+  fn.pushes = () => calls.filter((c) => c.path === '/v2/bot/message/push').map((c) => c.body);
   return fn;
 }

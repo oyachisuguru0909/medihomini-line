@@ -11,10 +11,12 @@
 
 **会員登録（第2段階）**
 - 友だち追加・ブロックの記録（表示名つき）
-- 招待コード（8文字・1回限り・代表者30日／担当者7日）で、LINEと契約をひもづける
-- 招待リンク `https://（ドメイン）/i/招待コード` を開くと［友だち追加］［登録する］のボタンが出る。［登録する］でトークに招待コードが入るので、送信すれば登録完了
-- 代表者：［契約・担当者］→［担当者を招待］で、担当者用の招待をつくって送れる
-- 登録した人には、会員用のリッチメニューを出す（`MEMBER_RICHMENU_ID` があるとき）
+- 招待は「リンクを開いて［登録する］を押すだけ」。会員にコードを見せたり打たせたりしない（本人決定）
+  - 招待リンク `https://liff.line.me/LIFF_ID?t=合言葉` を開くと、LINEの中で登録ページ（LIFF）が開き「〇〇の担当者として登録します」と［登録する］が出る
+  - 押すと、LINEログインのIDトークンでその人のLINEを確かめて登録し、会員用リッチメニューに切り替え、トークにも登録のお知らせを送る
+  - 招待は1回限り・代表者30日／担当者7日
+- 代表者：［契約・担当者］→［担当者を招待］で、担当者用の招待リンクをつくって送れる（［LINEで送る］で送り先を選べる）
+- 代表者の登録は、本番ではLINEからの申し込み・支払いで自動（Stripeとつないでから）。それまでのテストと例外は、管理者のコマンドで招待を出す
 
 **管理者のコマンド**（`ADMIN_LINE_USER_IDS` に入っている人がLINEで送る）
 
@@ -32,14 +34,17 @@
 | ファイル | 役割 |
 | --- | --- |
 | `api/webhook.js` | LINEのWebhookの入口 |
-| `api/invite.js` | 招待リンクのページ（`/i/招待コード` をここに回している） |
+| `api/liff/register.js` | 登録ページ（LIFFのエンドポイント） |
+| `api/register.js` | 登録ページから呼ばれる窓口（招待の確認と登録） |
 | `lib/webhook.js` | 署名の確認と、返事の送信 |
-| `lib/handler.js` | イベントごとの処理（管理者→招待コード→会員→契約前の順に見る） |
+| `lib/handler.js` | トークのイベントごとの処理（管理者→会員→契約前の順に見る） |
+| `lib/register.js` | 登録（IDトークンの確認、招待の使用、会員メニューへの切り替え） |
+| `lib/liff-page.js` | 登録ページの中身 |
 | `lib/replies.js` | 契約前メニューの文面 |
-| `lib/invite.js` | 招待コードと、LINEのリンクのつくり方 |
+| `lib/invite.js` | 招待リンクの合言葉と、LINEのリンクのつくり方 |
 | `lib/store.js` | データベースの読み書き |
 | `lib/migrate.js` | データベースの表のつくり（版ごと） |
-| `lib/line.js` | LINEとのやりとり（署名・返信・プロフィール・リッチメニュー） |
+| `lib/line.js` | LINEとのやりとり（署名・返信・プッシュ・プロフィール・リッチメニュー・IDトークンの確認） |
 | `scripts/migrate.js` | 本番デプロイのときに、表を最新の版にそろえる（`vercel.json` の buildCommand） |
 | `test/` | 自動テスト（`npm test`。データベースはPGliteで本物と同じPostgresを使う） |
 
@@ -51,16 +56,17 @@
 | `LINE_CHANNEL_ACCESS_TOKEN` | チャネルアクセストークン（長期）（LINE Developers → Messaging API設定 → 発行） |
 | `DATABASE_URL` ほか | VercelとNeonをつないだときに自動で入る（手で入れない） |
 | `ADMIN_LINE_USER_IDS` | 管理者のLINEのユーザーID（U から始まる）。複数ならカンマ区切り。LINE Developers → チャネル基本設定のいちばん下「あなたのユーザーID」 |
+| `LIFF_ID` | 登録ページ（LIFF）のID。これがないと招待をつくれない（LINE Developers → LINEログインのチャネル → LIFF） |
+| `LINE_LOGIN_CHANNEL_ID` | ふだんは不要（LIFF IDの前半から取る） |
 | `MEMBER_RICHMENU_ID` | 会員用リッチメニューのID（つくったあとに入れる） |
 | `RELEASED` | リリース後に `true` にする。契約前メニューの返事をWebhookが送るようになる |
 | `SIGNUP_URL` | 申し込みページのURL（［料金・申し込み］の返事に申し込みボタンが付く） |
-| `PUBLIC_BASE_URL` | 招待リンクのドメインを変えたいときだけ（ふだんは不要） |
 
 キーはチャットやコードには書かず、Vercelの環境変数にだけ入れてください。
 
 ## データベース
 
-- 表：`organizations`（契約）、`facilities`（事業所）、`line_users`（LINEの友だち。会員なら契約と役割）、`invites`（招待コード）
+- 表：`organizations`（契約）、`facilities`（事業所）、`line_users`（LINEの友だち。会員なら契約と役割）、`invites`（招待。`code` 列は招待リンクの合言葉）
 - 表を変えるときは `lib/migrate.js` の末尾に新しい版を足す（本番に入った版は書き換えない）。本番にpushすると、デプロイのときに自動で入る
 - 中身は Vercel → Storage → medihomini-db →［データエディタ］で見られる
 
@@ -71,7 +77,8 @@
 3. LINE公式アカウントの管理画面（https://manager.line.biz/ ）→ 右上［設定］→［Messaging API］→［Messaging APIを利用する］。プロバイダーは「株式会社OMINAS」
 4. LINE Developers（https://developers.line.biz/console/ ）→ チャネル →［Messaging API設定］→ Webhook URLに `https://（Vercelのドメイン）/api/webhook` を入れて［検証］。「成功」と出ればつながっている
 5. リリース前でも「Webhookの利用」をオンにしてよい（契約前メニューの4つにはWebhookは返さないので、応答メッセージと二重にならない）。会員登録や管理者のコマンドを試せる
-6. リリース時は、環境変数 `RELEASED` を `true` にして、応答設定の「応答メッセージ」をオフにする
+6. 登録ページ（LIFF）：LINE Developers → プロバイダー「株式会社OMINAS」→ 新しいチャネル「LINEログイン」→ ［LIFF］タブで追加（サイズ Full、エンドポイントURL `https://（Vercelのドメイン）/api/liff/register`、Scope は openid と profile、友だち追加オプション On (Aggressive)）。チャネル基本設定の「リンクされたLINE公式アカウント」にメディホー miniを選び、チャネルを「公開済み」にする。できたLIFF IDを環境変数 `LIFF_ID` に入れて再デプロイ
+7. リリース時は、環境変数 `RELEASED` を `true` にして、応答設定の「応答メッセージ」をオフにする
 
 ## テスト
 

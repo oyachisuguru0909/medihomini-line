@@ -1,16 +1,23 @@
-// 会員まわり（友だち追加・招待コード・代表者と担当者・管理者のコマンド）を、
-// Webhookの入口から通しで確かめる。データベースはPGlite、LINEのAPIはにせもの。
+// 会員まわり（友だち追加・招待・登録・代表者と担当者・管理者のコマンド）を、入口から通しで確かめる。
+// データベースはPGlite、LINEのAPIはにせもの（IDトークンは「id-ユーザーID」）。
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { handleWebhook } from '../lib/webhook.js';
+import { handleRegister, REGISTER_TEXTS, registeredText, resetBotCache } from '../lib/register.js';
 import { TEXTS, ADMIN_HELP, inviteMessages } from '../lib/handler.js';
 import { CONTRACTED_TEXT } from '../lib/replies.js';
 import { createTestDb, fakeLine } from './helpers.js';
 
 const SECRET = 'test-secret';
+const LIFF_ID = '1657000000-AbCdEfGh';
 const BASE = 'https://medihomini-line.vercel.app';
-const baseEnv = { LINE_CHANNEL_SECRET: SECRET, LINE_CHANNEL_ACCESS_TOKEN: 'test-token', ADMIN_LINE_USER_IDS: 'Uadmin' };
+const baseEnv = {
+  LINE_CHANNEL_SECRET: SECRET,
+  LINE_CHANNEL_ACCESS_TOKEN: 'test-token',
+  ADMIN_LINE_USER_IDS: 'Uadmin',
+  LIFF_ID,
+};
 const profiles = { Uowner: '山田 太郎', Ustaff: '佐藤 花子', Uother: '鈴木' };
 
 let t;
@@ -19,13 +26,16 @@ before(async () => {
 });
 beforeEach(async () => {
   await t.reset();
+  resetBotCache();
 });
 
 const sign = (body) => createHmac('sha256', SECRET).update(body).digest('base64');
 const user = (userId) => ({ type: 'user', userId });
 const msg = (userId, text) => ({ type: 'message', replyToken: 'rt', source: user(userId), message: { type: 'text', text } });
 const pb = (userId, data) => ({ type: 'postback', replyToken: 'rt', source: user(userId), postback: { data } });
+const texts = (messages) => messages.map((m) => m.text ?? m.template?.text);
 
+/** LINEのトークで送ったことにする */
 async function send(event, { env = {}, line = fakeLine({ profiles }), db = t.db } = {}) {
   const body = JSON.stringify({ destination: 'Ubot', events: [event] });
   const request = new Request(`${BASE}/api/webhook`, { method: 'POST', headers: { 'x-line-signature': sign(body) }, body });
@@ -36,20 +46,31 @@ async function send(event, { env = {}, line = fakeLine({ profiles }), db = t.db 
   return { messages, line, logs };
 }
 
-const codeIn = (messages) => messages.map((m) => m.text ?? '').join('\n').match(/\/i\/([A-Z2-9]{8})/)?.[1];
-const texts = (messages) => messages.map((m) => m.text ?? m.template?.text);
-
-/** 管理者が契約を登録し、代表者が招待コードで登録するところまで */
-async function contractWithOwner(name = 'テスト福祉会', env = {}) {
-  const { messages } = await send(msg('Uadmin', `契約登録 ${name}`));
-  const code = codeIn(messages);
-  await send(msg('Uowner', `招待コード ${code}`), { env });
-  return code;
+/** 登録ページで［登録する］を押したことにする（preview: true は、押す前の確認） */
+async function register(token, userId, { preview = false, env = {}, line = fakeLine({ profiles }), idToken } = {}) {
+  const request = new Request(`${BASE}/api/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ t: token, idToken: idToken ?? `id-${userId}`, ...(preview ? { preview: true } : {}) }),
+  });
+  const res = await handleRegister(request, { ...baseEnv, ...env }, { fetch: line, db: t.db, log: () => {} });
+  return { status: res.status, body: await res.json(), line };
 }
 
-async function staffInviteCode() {
+const tokenIn = (messages) =>
+  messages.map((m) => m.text ?? '').join('\n').match(/liff\.line\.me\/1657000000-AbCdEfGh\?t=([A-Za-z0-9_-]+)/)?.[1];
+
+/** 管理者が契約を登録し、代表者が招待リンクから登録するところまで */
+async function contractWithOwner(name = 'テスト福祉会') {
+  const { messages } = await send(msg('Uadmin', `契約登録 ${name}`));
+  const token = tokenIn(messages);
+  await register(token, 'Uowner');
+  return token;
+}
+
+async function staffInviteToken() {
   const { messages } = await send(pb('Uowner', 'm=invite'));
-  return codeIn(messages);
+  return tokenIn(messages);
 }
 
 test('友だち追加とブロックを記録する（あいさつは管理画面が送るので、返事はしない）', async () => {
@@ -77,61 +98,67 @@ test('管理者の「契約登録」で契約と代表者用の招待ができ�
   assert.ok(share.uri.startsWith('https://line.me/R/share?text='));
   assert.ok(share.uri.length <= 1000);
   assert.match(messages[2].text, /代表者登録のご案内/);
-  assert.match(messages[2].text, new RegExp(`${BASE}/i/[A-Z2-9]{8}`));
+  assert.doesNotMatch(messages[2].text, /コード/, '会員にコードは見せない');
+  assert.ok(tokenIn(messages));
   const [invite] = await t.db.query('SELECT role, created_by FROM invites');
   assert.deepEqual(invite, { role: 'owner', created_by: 'Uadmin' });
 });
 
-test('「契約登録」だけだと、法人名を聞き返す', async () => {
-  const { messages } = await send(msg('Uadmin', '契約登録'));
-  assert.match(messages[0].text, /法人名/);
+test('「契約登録」だけだと法人名を聞き返す。登録ページの設定（LIFF_ID）がまだなら招待は出さない', async () => {
+  assert.match((await send(msg('Uadmin', '契約登録'))).messages[0].text, /法人名/);
+  const { messages } = await send(msg('Uadmin', '契約登録 A'), { env: { LIFF_ID: '' } });
+  assert.deepEqual(texts(messages), ['契約#1「A」を登録しました。', TEXTS.inviteNotReady]);
 });
 
-test('招待コードで代表者になり、会員用リッチメニューに切り替わる', async () => {
+test('登録ページ：押す前に「〇〇の代表者として登録します」を出し、［登録する］で登録する', async () => {
   const { messages } = await send(msg('Uadmin', '契約登録 テスト福祉会'));
-  const code = codeIn(messages);
+  const token = tokenIn(messages);
+
+  const preview = await register(token, 'Uowner', { preview: true });
+  assert.deepEqual(preview.body, { ok: true, organizationName: 'テスト福祉会', role: '代表者' });
+  assert.equal((await t.db.query('SELECT count(*)::int AS n FROM line_users'))[0].n, 0, '確認だけでは登録しない');
+
   const line = fakeLine({ profiles });
-  const res = await send(msg('Uowner', `招待コード ${code.slice(0, 4)}-${code.slice(4)}`), {
-    env: { MEMBER_RICHMENU_ID: 'richmenu-member' },
-    line,
-  });
-  assert.deepEqual(texts(res.messages), [TEXTS.registered('テスト福祉会', 'owner')]);
+  const done = await register(token, 'Uowner', { env: { MEMBER_RICHMENU_ID: 'richmenu-member' }, line });
+  assert.equal(done.status, 200);
+  assert.equal(done.body.ok, true);
+  assert.equal(done.body.chatUrl, 'https://line.me/R/ti/p/%40123abcde');
   assert.ok(line.calls.some((c) => c.method === 'POST' && c.path === '/v2/bot/user/Uowner/richmenu/richmenu-member'));
+  assert.deepEqual(line.pushes(), [{ to: 'Uowner', messages: [{ type: 'text', text: registeredText('テスト福祉会', 'owner') }] }]);
   const [row] = await t.db.query(`SELECT display_name, role FROM line_users WHERE line_user_id = 'Uowner'`);
   assert.deepEqual(row, { display_name: '山田 太郎', role: 'owner' });
 });
 
-test('招待コードは全角・小文字・ハイフンなしでも読める', async () => {
-  const { messages } = await send(msg('Uadmin', '契約登録 A'));
-  const code = codeIn(messages);
-  const fullWidth = code.toLowerCase().replace(/[a-z0-9]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
-  const res = await send(msg('Uowner', fullWidth));
-  assert.deepEqual(texts(res.messages), [TEXTS.registered('A', 'owner')]);
+test('登録ページ：LINEのログインが確かめられなければ断る', async () => {
+  const token = await contractWithOwner();
+  const res = await register(token, 'Uother', { idToken: 'forged' });
+  assert.equal(res.status, 401);
+  assert.equal(res.body.message, REGISTER_TEXTS.loginFailed);
 });
 
-test('招待コードがまちがい・使用済み・期限切れのときは、それぞれ案内する', async () => {
-  assert.deepEqual(texts((await send(msg('Uother', '招待コード ZZZZ-2222'))).messages), [TEXTS.codeNotFound]);
-  assert.deepEqual(texts((await send(msg('Uother', '招待コード 123'))).messages), [TEXTS.codeNotFound]);
+test('登録ページ：見つからない・使用済み・期限切れのリンクは、それぞれ案内する', async () => {
+  assert.equal((await register('A'.repeat(22), 'Uother')).body.message, REGISTER_TEXTS.notFound);
+  assert.equal((await register('bad token!', 'Uother')).status, 400);
 
-  const code = await contractWithOwner();
-  assert.deepEqual(texts((await send(msg('Uother', `招待コード ${code}`))).messages), [TEXTS.codeUsed]);
+  const token = await contractWithOwner();
+  assert.equal((await register(token, 'Uother')).body.message, REGISTER_TEXTS.used);
 
-  const staffCode = await staffInviteCode();
-  await t.db.query(`UPDATE invites SET expires_at = now() - interval '1 minute' WHERE code = $1`, [staffCode]);
-  assert.deepEqual(texts((await send(msg('Uother', staffCode))).messages), [TEXTS.codeExpired]);
+  const staffToken = await staffInviteToken();
+  await t.db.query(`UPDATE invites SET expires_at = now() - interval '1 minute' WHERE code = $1`, [staffToken]);
+  assert.equal((await register(staffToken, 'Uother', { preview: true })).body.message, REGISTER_TEXTS.expired);
 });
 
-test('すでに会員の人が招待コードを送っても、二重に登録しない', async () => {
-  await contractWithOwner('A');
-  const staffCode = await staffInviteCode();
-  const same = await send(msg('Uowner', staffCode));
-  assert.deepEqual(texts(same.messages), ['すでに「A」の代表者として登録されています。']);
+test('登録ページ：登録済みの人がもう一度開いても二重に登録せず、別の契約の招待は断る', async () => {
+  const token = await contractWithOwner('A');
+  const again = await register(token, 'Uowner');
+  assert.equal(again.body.already, true);
+  assert.equal(again.line.pushes().length, 0);
 
   const { messages } = await send(msg('Uadmin', '契約登録 B'));
-  const other = await send(msg('Uowner', codeIn(messages)));
-  assert.deepEqual(texts(other.messages), [TEXTS.otherContract]);
+  const other = await register(tokenIn(messages), 'Uowner');
+  assert.equal(other.body.message, REGISTER_TEXTS.otherContract);
   const unused = await t.db.query('SELECT count(*)::int AS n FROM invites WHERE used_at IS NULL');
-  assert.equal(unused[0].n, 2, '使えなかったコードは残る');
+  assert.equal(unused[0].n, 1, '使えなかった招待は残る');
 });
 
 test('代表者は担当者を招待でき、担当者は招待できない。一覧には両方が出る', async () => {
@@ -139,11 +166,11 @@ test('代表者は担当者を招待でき、担当者は招待できない。�
   const { messages } = await send(msg('Uowner', '担当者を招待'));
   assert.match(messages[0].template.text, /担当者の招待をつくりました/);
   assert.match(messages[1].text, /「A」の担当者として登録できます/);
-  const code = codeIn(messages);
-  const [invite] = await t.db.query('SELECT role, (expires_at - created_at) AS ttl FROM invites WHERE code = $1', [code]);
+  const token = tokenIn(messages);
+  const [invite] = await t.db.query('SELECT role FROM invites WHERE code = $1', [token]);
   assert.equal(invite.role, 'staff');
 
-  assert.deepEqual(texts((await send(msg('Ustaff', `招待コード ${code}`))).messages), [TEXTS.registered('A', 'staff')]);
+  assert.equal((await register(token, 'Ustaff')).body.role, '担当者');
   assert.deepEqual(texts((await send(pb('Ustaff', 'm=invite'))).messages), [TEXTS.ownerOnly]);
 
   const list = await send(pb('Ustaff', 'm=members'));
@@ -154,7 +181,7 @@ test('［契約・担当者］は、代表者には招待と一覧、担当者�
   await contractWithOwner('A');
   const owner = await send(pb('Uowner', 'm=contract'));
   assert.deepEqual(owner.messages[0].template.actions.map((a) => a.data), ['m=invite', 'm=members']);
-  await send(msg('Ustaff', await staffInviteCode()));
+  await register(await staffInviteToken(), 'Ustaff');
   const staff = await send(msg('Ustaff', '契約・担当者'));
   assert.deepEqual(staff.messages[0].template.actions.map((a) => a.data), ['m=members']);
 });
@@ -191,7 +218,7 @@ test('管理者の「契約一覧」と「代表者招待」', async () => {
   assert.match(missing.messages[0].text, /見つかりませんでした/);
 });
 
-test('データベースに届かないとき：招待コードにはやり直しのお願い、ふつうの質問には何も返さない', async () => {
+test('データベースに届かないとき：ボタンにはやり直しのお願い、ふつうの質問には何も返さない', async () => {
   const broken = {
     query: async () => {
       throw new Error('db down');
@@ -200,8 +227,8 @@ test('データベースに届かないとき：招待コードにはやり直�
       throw new Error('db down');
     },
   };
-  const code = await send(msg('Uother', '招待コード ABCD-EF23'), { db: broken });
-  assert.deepEqual(texts(code.messages), [TEXTS.error]);
+  const button = await send(pb('Uother', 'm=contract'), { db: broken });
+  assert.deepEqual(texts(button.messages), [TEXTS.error]);
   const free = await send(msg('Uother', '求人のことで相談です'), { db: broken });
   assert.equal(free.messages, null);
   assert.ok(free.logs.length >= 1);
@@ -209,11 +236,11 @@ test('データベースに届かないとき：招待コードにはやり直�
 
 test('法人名が長くて［LINEで送る］のリンクがLINEの上限を超えるときは、文だけで返す', () => {
   const messages = inviteMessages({
-    invite: { code: 'ABCD2345', role: 'owner', expires_at: new Date() },
+    invite: { code: 'A'.repeat(22), role: 'owner', expires_at: new Date() },
     organizationName: 'と'.repeat(100),
-    baseUrl: BASE,
+    liffId: LIFF_ID,
     intro: '招待です。',
   });
   assert.equal(messages[0].type, 'text');
-  assert.match(messages[1].text, /\/i\/ABCD2345/);
+  assert.match(messages[1].text, /liff\.line\.me/);
 });

@@ -13,6 +13,7 @@ import {
   listMembers,
   listOrganizations,
 } from '../lib/store.js';
+import { TOKEN_RE } from '../lib/invite.js';
 import { createTestDb, fromPglite } from './helpers.js';
 
 let t;
@@ -50,10 +51,10 @@ test('友だち追加とブロックを記録する（再追加でブロック�
   assert.equal(row.display_name, '山田', '名前が取れなかったときは前の名前を残す');
 });
 
-test('招待コードで代表者になれる。コードは1回しか使えない', async () => {
+test('招待で代表者になれる。招待は1回しか使えない', async () => {
   const org = await createOrganization(t.db, 'テスト福祉会');
   const invite = await createInvite(t.db, { organizationId: org.id, role: 'owner', createdBy: 'Uadmin' });
-  assert.match(invite.code, /^[A-Z2-9]{8}$/);
+  assert.match(invite.code, TOKEN_RE);
   const days = (invite.expires_at - Date.now()) / 86400000;
   assert.ok(days > 29.9 && days <= 30, `代表者の招待は30日: ${days}`);
 
@@ -70,7 +71,7 @@ test('招待コードで代表者になれる。コードは1回しか使えな�
   assert.equal(used.used_by, 'U1');
 });
 
-test('期限切れの招待コードは使えない', async () => {
+test('期限切れの招待は使えない', async () => {
   const org = await createOrganization(t.db, 'A');
   const invite = await createInvite(t.db, { organizationId: org.id, role: 'staff' });
   await t.db.query(`UPDATE invites SET expires_at = now() - interval '1 minute' WHERE code = $1`, [invite.code]);
@@ -78,7 +79,7 @@ test('期限切れの招待コードは使えない', async () => {
   assert.equal(await redeemInvite(t.db, { code: invite.code, userId: 'U1' }), null);
 });
 
-test('すでに別の契約に入っている人は、招待コードを使えず、コードも減らない', async () => {
+test('すでに別の契約に入っている人は、招待を使えず、招待も減らない', async () => {
   const a = await createOrganization(t.db, 'A');
   const b = await createOrganization(t.db, 'B');
   const ia = await createInvite(t.db, { organizationId: a.id, role: 'owner' });
@@ -89,7 +90,7 @@ test('すでに別の契約に入っている人は、招待コードを使え�
   assert.equal((await findMember(t.db, 'U1')).organization_name, 'A');
 });
 
-test('友だち追加済みの人も、招待コードで会員になれる（名前は残る）', async () => {
+test('友だち追加済みの人も、招待で会員になれる（名前は残る）', async () => {
   await recordFollow(t.db, 'U1', '佐藤');
   const org = await createOrganization(t.db, 'A');
   const invite = await createInvite(t.db, { organizationId: org.id, role: 'staff' });
@@ -99,7 +100,7 @@ test('友だち追加済みの人も、招待コードで会員になれる（�
   assert.equal(member.display_name, '佐藤');
 });
 
-test('招待コードが重なったときは作り直す', async () => {
+test('招待の合言葉が重なったときは作り直す', async () => {
   const org = await createOrganization(t.db, 'A');
   const codes = ['AAAAAAAA', 'AAAAAAAA', 'BBBBBBBB'];
   const generate = () => codes.shift();
