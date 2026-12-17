@@ -1,3 +1,6 @@
 {
-  "outputDirectory": "public"
+  "buildCommand": "node scripts/migrate.js",
+  "outputDirectory": "public",
+  "regions": ["iad1"],
+  "rewrites": [{ "source": "/i/:code", "destination": "/api/invite?c=:code" }]
 }
