@@ -1,0 +1,304 @@
+// カルテのページ（管理者用）の動き。lib/liff-admin-page.js が読み込む。
+// 事業所・スタッフの声・求人を入れ、［原稿をつくる］で頭脳に原稿をつくらせ、できた12項目を確認・コピーする。
+(() => {
+  'use strict';
+  const C = window.KARTE_CONFIG;
+  const $ = (id) => document.getElementById(id);
+  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [] }, orgId: null, brainReady: false };
+  let idToken = null;
+
+  const AGE_BANDS = ['20代前半', '20代後半', '30代前半', '30代後半', '40代前半', '40代後半', '50代前半', '50代後半', '60代以上'];
+  const STATUS = [['draft', '準備中'], ['active', '掲載中'], ['stopped', '停止中']];
+
+  /** 要素をつくる。h('div', {class: 'card'}, '文字', 子要素, [子要素の配列]) */
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'class') el.className = v;
+      else if (k === 'value') el.value = v;
+      else if (k === 'checked') el.checked = Boolean(v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of children.flat(Infinity)) {
+      if (c === null || c === undefined || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  let toastTimer = null;
+  function toast(message, bad = false) {
+    const t = $('toast');
+    t.textContent = message;
+    t.className = bad ? 'bad' : '';
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 4000);
+  }
+
+  async function api(action, payload = {}) {
+    const res = await fetch('/api/admin', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idToken, action, ...payload }),
+    });
+    const r = await res.json().catch(() => ({ ok: false }));
+    if (!r.ok) throw new Error(r.message || 'うまくいきませんでした');
+    return r;
+  }
+
+  // ───── 入力欄 ─────
+  const facilityFields = () => [
+    { k: 'name', label: '事業所名（必須）' },
+    { k: 'serviceType', label: 'サービス種別', type: 'select', options: state.options.serviceTypes },
+    { k: 'prefecture', label: '都道府県' },
+    { k: 'city', label: '市区町村' },
+    { k: 'preOpening', label: '新規オープン前（スタッフの声は入れず、オープニングスタッフとして見せます）', type: 'checkbox' },
+    { k: 'openingMonth', label: 'オープン予定の月', type: 'month' },
+    { k: 'features', label: '事業所の特徴・強み', type: 'textarea' },
+    { k: 'notes', label: 'メモ', type: 'textarea' },
+  ];
+  const jobFields = () => [
+    { k: 'jobType', label: '職種（必須）' },
+    { k: 'employmentType', label: '雇用形態', type: 'select', options: state.options.employmentTypes },
+    { k: 'salary', label: '給与', type: 'textarea' },
+    { k: 'workHours', label: '勤務時間・休憩', type: 'textarea' },
+    { k: 'holidays', label: '休日', type: 'textarea' },
+    { k: 'duties', label: '業務内容', type: 'textarea' },
+    { k: 'requirements', label: '応募資格', type: 'textarea' },
+    { k: 'welcomed', label: '歓迎要件', type: 'textarea' },
+    { k: 'benefits', label: '福利厚生', type: 'textarea' },
+    { k: 'training', label: '教育体制・研修', type: 'textarea' },
+    { k: 'targetPersona', label: 'ターゲット人材', type: 'textarea' },
+    { k: 'notes', label: 'メモ', type: 'textarea' },
+    { k: 'status', label: '状態', type: 'select', options: STATUS },
+  ];
+
+  function input(f, value) {
+    const name = f.k;
+    if (f.type === 'checkbox') return h('label', { class: 'check' }, h('input', { type: 'checkbox', name, checked: value }), f.label);
+    let control;
+    if (f.type === 'select') {
+      const opts = (f.options || []).map((o) => (Array.isArray(o) ? o : [o, o]));
+      control = h('select', { name }, h('option', { value: '' }, '選ぶ'), opts.map(([v, l]) => h('option', { value: v }, l)));
+      control.value = value ?? '';
+    } else if (f.type === 'textarea') {
+      control = h('textarea', { name }, value ?? '');
+    } else {
+      control = h('input', { type: f.type || 'text', name, value: value ?? '' });
+    }
+    return [h('label', {}, f.label), control];
+  }
+
+  function form(fields, values, submitLabel, onSubmit) {
+    const el = h('form', {}, fields.map((f) => input(f, values[f.k])), h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', type: 'submit' }, submitLabel)));
+    el.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const data = {};
+      for (const f of fields) {
+        const c = el.elements[f.k];
+        data[f.k] = f.type === 'checkbox' ? c.checked : c.value;
+      }
+      const btn = el.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        await onSubmit(data);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return el;
+  }
+
+  // ───── 画面 ─────
+  async function load() {
+    const r = await api('karte');
+    state.orgs = r.orgs;
+    state.options = r.options;
+    state.brainReady = r.brainReady;
+    if (!state.orgs.some((o) => o.id === state.orgId)) state.orgId = state.orgs[0]?.id ?? null;
+    render();
+  }
+
+  function render() {
+    const app = $('app');
+    app.replaceChildren();
+    $('status').textContent = state.brainReady ? '' : '頭脳のキー（ANTHROPIC_API_KEY）がまだ設定されていないため、原稿はつくれません。カルテの入力はできます。';
+    if (!state.orgs.length) {
+      app.append(h('p', {}, 'まだ契約がありません。申し込みが入ると、ここに出ます。'));
+      app.hidden = false;
+      return;
+    }
+    const select = h('select', { onchange: (e) => { state.orgId = Number(e.target.value); render(); } }, state.orgs.map((o) => h('option', { value: o.id }, `#${o.id} ${o.name}`)));
+    select.value = state.orgId;
+    const org = state.orgs.find((o) => o.id === state.orgId);
+    app.append(
+      h('label', {}, '契約'),
+      select,
+      org.facilities.map(facilityCard),
+      h('div', { class: 'card' }, h('details', {}, h('summary', {}, '＋ 事業所を足す'), form(facilityFields(), {}, '事業所を足す', async (data) => {
+        await api('saveFacility', { facility: { ...data, organizationId: org.id } });
+        toast('事業所を足しました');
+        await load();
+      }))),
+    );
+    app.hidden = false;
+  }
+
+  function facilityCard(f) {
+    const values = { name: f.name, serviceType: f.service_type, prefecture: f.prefecture, city: f.city, preOpening: f.pre_opening, openingMonth: f.opening_month, features: f.features, notes: f.notes };
+    return h('div', { class: 'card' },
+      h('h2', {}, f.name, f.service_type ? h('span', { class: 'badge' }, f.service_type) : null, f.pre_opening ? h('span', { class: 'badge' }, `${f.opening_month || ''} OPEN前`) : null),
+      h('details', {}, h('summary', {}, '事業所の情報を直す'), form(facilityFields(), values, '保存', async (data) => {
+        await api('saveFacility', { facility: { ...data, id: f.id } });
+        toast('保存しました');
+        await load();
+      })),
+      voicesSection(f),
+      jobsSection(f),
+    );
+  }
+
+  function voicesSection(f) {
+    const list = f.voices.map((v) => h('div', { class: 'item' },
+      h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${v.initials}さん（${[v.age_band, v.job_type, v.years ? `勤続${v.years}` : null].filter(Boolean).join('／')}）`),
+        h('button', { type: 'button', onclick: async () => {
+          if (!confirm(`${v.initials}さんの声を消しますか？`)) return;
+          try { await api('deleteVoice', { id: v.id }); toast('消しました'); await load(); } catch (err) { toast(err.message, true); }
+        } }, '消す')),
+      (v.qa || []).map((x) => h('div', { class: 'muted' }, `── ${x.q}　${x.a}`)),
+    ));
+    const fields = [
+      { k: 'initials', label: 'イニシャル（例：M.T）' },
+      { k: 'ageBand', label: '年代', type: 'select', options: AGE_BANDS },
+      { k: 'jobType', label: '職種' },
+      { k: 'years', label: '勤続（例：3年）' },
+      { k: 'q1', label: '質問1' }, { k: 'a1', label: '答え1', type: 'textarea' },
+      { k: 'q2', label: '質問2' }, { k: 'a2', label: '答え2', type: 'textarea' },
+      { k: 'q3', label: '質問3' }, { k: 'a3', label: '答え3', type: 'textarea' },
+    ];
+    return h('div', {},
+      h('h3', {}, 'スタッフの声', h('span', { class: 'muted' }, '　打ち合わせで聞いた実際の声だけ（ないと原稿に入りません）')),
+      f.pre_opening ? h('p', { class: 'muted' }, 'オープン前の事業所なので、声は原稿に入れません。') : null,
+      list.length ? list : h('p', { class: 'muted' }, 'まだありません。'),
+      h('details', {}, h('summary', {}, '＋ 声を足す'), form(fields, { q1: '入社の決め手は？', q2: '働いてみてどうですか？', q3: 'どんな方に来てほしいですか？' }, '声を足す', async (d) => {
+        await api('addVoice', { voice: { facilityId: f.id, initials: d.initials, ageBand: d.ageBand, jobType: d.jobType, years: d.years, qa: [{ q: d.q1, a: d.a1 }, { q: d.q2, a: d.a2 }, { q: d.q3, a: d.a3 }] } });
+        toast('声を足しました');
+        await load();
+      })),
+    );
+  }
+
+  function jobsSection(f) {
+    const items = f.jobs.map((j) => {
+      const values = { jobType: j.job_type, employmentType: j.employment_type, salary: j.salary, workHours: j.work_hours, holidays: j.holidays, duties: j.duties, requirements: j.requirements, welcomed: j.welcomed, benefits: j.benefits, training: j.training, targetPersona: j.target_persona, notes: j.notes, status: j.status };
+      const statusLabel = (STATUS.find(([v]) => v === j.status) || [, j.status])[1];
+      return h('div', { class: 'item' },
+        h('div', { class: 'row' },
+          h('strong', { class: 'grow' }, `${j.job_type}${j.employment_type ? `（${j.employment_type}）` : ''}`, h('span', { class: 'badge' }, statusLabel)),
+          h('button', { type: 'button', class: 'primary', disabled: !state.brainReady, onclick: () => generate(j, f) }, '原稿をつくる'),
+          j.latest_manuscript_id ? h('button', { type: 'button', onclick: () => openManuscript(j.latest_manuscript_id, `${f.name}・${j.job_type}`) }, '最新の原稿') : null,
+        ),
+        h('details', {}, h('summary', {}, '求人の情報を直す'), form(jobFields(), values, '保存', async (data) => {
+          await api('saveJob', { job: { ...data, id: j.id } });
+          toast('保存しました');
+          await load();
+        })),
+      );
+    });
+    return h('div', {},
+      h('h3', {}, '求人'),
+      items.length ? items : h('p', { class: 'muted' }, 'まだありません。'),
+      h('details', {}, h('summary', {}, '＋ 求人を足す'), form(jobFields(), { status: 'draft' }, '求人を足す', async (data) => {
+        await api('saveJob', { job: { ...data, facilityId: f.id } });
+        toast('求人を足しました');
+        await load();
+      })),
+    );
+  }
+
+  // ───── 原稿 ─────
+  async function generate(job, facility) {
+    const title = `${facility.name}・${job.job_type}`;
+    if (!confirm(`「${title}」の原稿をつくりますか？（数分かかります。できたらLINEでも知らせます）`)) return;
+    let jobId;
+    try {
+      jobId = (await api('generate', { jobPostingId: job.id })).jobId;
+    } catch (err) {
+      toast(err.message, true);
+      return;
+    }
+    const started = Date.now();
+    const box = h('div', { class: 'card' }, h('h2', {}, `原稿をつくっています：${title}`), h('p', { class: 'muted', id: 'elapsed' }, '0秒'));
+    $('result').replaceChildren(box);
+    box.scrollIntoView({ behavior: 'smooth' });
+    const timer = setInterval(async () => {
+      const el = $('elapsed');
+      if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)}秒（数分かかることがあります）`;
+      try {
+        const { job: j } = await api('job', { id: jobId });
+        if (j.status === 'done' && j.manuscript) {
+          clearInterval(timer);
+          showManuscript(j.manuscript, title);
+          await load();
+        } else if (j.status === 'failed' || j.stale) {
+          clearInterval(timer);
+          $('result').replaceChildren(h('div', { class: 'card bad' }, j.stale ? '時間切れになりました。もう一度［原稿をつくる］を押してください。' : `つくれませんでした：${j.error || ''}`));
+        }
+      } catch (err) {
+        clearInterval(timer);
+        toast(err.message, true);
+      }
+    }, 5000);
+  }
+
+  async function openManuscript(id, title) {
+    try {
+      const { manuscript } = await api('manuscript', { id });
+      showManuscript(manuscript, title);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  function copyButton(text) {
+    return h('button', { type: 'button', onclick: async (e) => {
+      try { await navigator.clipboard.writeText(text); e.target.textContent = 'コピーしました'; } catch { toast('コピーできませんでした。枠の中を選んでコピーしてください', true); }
+    } }, 'コピー');
+  }
+
+  function showManuscript(m, title) {
+    const label = (key) => (C.fields.find((f) => f.key === key) || {}).label || key;
+    const issues = m.issues || [];
+    const confirmKeys = m.needs_confirmation || [];
+    const box = h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, `原稿：${title}`), h('button', { type: 'button', onclick: () => $('result').replaceChildren() }, '閉じる')),
+      h('p', { class: 'muted' }, `つくった日時：${new Date(m.created_at).toLocaleString('ja-JP')}　モデル：${m.model || ''}`),
+      issues.length ? h('div', { class: 'bad' }, '直すところ：', h('ul', {}, issues.map((i) => h('li', {}, i.message)))) : null,
+      confirmKeys.length ? h('div', { class: 'warn' }, `会員に確かめる項目（「（要確認）」が入っています）：${confirmKeys.map(label).join('、')}`) : null,
+      C.fields.map((f) => {
+        const text = (m.fields || {})[f.key] || '';
+        return h('div', { class: 'field' },
+          h('div', { class: 'row' }, h('strong', { class: 'grow' }, f.label), copyButton(text)),
+          h('textarea', { readonly: true }, text),
+          f.key === 'appeal' && text ? h('iframe', { sandbox: '', title: '訴求文の見た目', srcdoc: `<meta charset="utf-8"><body style="margin:12px;font-family:sans-serif">${text}</body>` }) : null,
+        );
+      }),
+    );
+    $('result').replaceChildren(box);
+    box.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  async function main() {
+    await liff.init({ liffId: C.liffId });
+    if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+    idToken = liff.getIDToken();
+    $('status').textContent = '';
+    await load();
+  }
+  main().catch((err) => { $('status').textContent = `読み込めませんでした：${err.message || err}（ページを開き直してください）`; });
+})();

@@ -9,7 +9,8 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2"
+    "@neondatabase/serverless": "^1.2.2",
+    "@vercel/functions": "^4.0.5"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3"

@@ -23,7 +23,10 @@ export async function createTestDb() {
   return {
     pg,
     db,
-    reset: () => pg.exec('TRUNCATE invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE'),
+    reset: () =>
+      pg.exec(
+        'TRUNCATE brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
+      ),
   };
 }
 
