@@ -112,7 +112,7 @@
 - 完了（2026-12-19・Claude）：頭脳の土台。Claude APIの呼び出し（effort・ストリーム・混雑時の送り直し）と、ジョブメドレーの原稿づくり（Opus 5.5のmax）。書き方の知識は原稿作成ツールのものをそのまま写し（ツール側を直したら写し直す）、メディホー miniの決まり（事実だけ・実際の声だけ・オープン前の見せ方・✔・同じタイトル禁止）で上書きする。できた原稿は自動でチェック（作った声・同じタイトル・危ないHTML・（要確認）の項目）
 - 完了（2026-12-19・Claude）：カルテのページ（管理者用。LINEで「カルテ」と送るとリンクが届く。パソコンのブラウザでも開ける）。打ち合わせで聞いた事業所・スタッフの声・求人を入れ、［原稿をつくる］で頭脳が12項目をつくる（数分。できたらLINEで知らせる）。項目ごとにコピーでき、訴求文は見た目も確かめられる。リリース直後は、ここでつくった原稿を管理画面に貼って使える（自動で反映する仕組みはVPSのあと）。テスト93件
 - 次（本人）：Claude APIのキーをつくり、Vercelに ANTHROPIC_API_KEY として貼る（https://platform.claude.com/settings/keys ）
-- 次（Claude）：管理用のLIFF（カルテのページ）をLINE Developersに追加し、LIFF_ADMIN_ID をVercelに入れる（本人のパソコンとChromeが付いているときに操作する）
+- 完了（2026-12-19・Claude、Claude in Chromeで操作）：管理用のLIFF「メディホー mini 管理」（2013274470-kWhtgcIu、エンドポイント https://medihomini-line.vercel.app/api/liff/admin 、友だち追加はオフ）をLINE Developersに追加し、Vercelに LIFF_ADMIN_ID を登録
 - リリース前（本人とClaude）：Stripeの本番環境に同じ税率・商品・Webhookを作り、本番のキー2つに差し替える／弁護士の確認のあと、docs/legal の文章とClaude Docsの案をそろえ、TERMS_VERSION を確定版にする／Stripeの［設定 → ビジネス → 事業詳細］に特定商取引法に基づく表記のURL（https://medihomini-line.vercel.app/tokushoho ）を登録する（電話番号とメールアドレスを入れてから）／テスト用の契約（テスト福祉会・テスト）と本人の登録を消す
 - 本人：XServer VPSを契約する／Claude API・OpenAI APIのキーを環境変数に貼る（チャットには貼らない）／各サービスのログインと規約同意（そのつど手順を出す）
 - 本人：ジョブメドレーの担当者に、競合比較のための求人の自動閲覧（月1回・少数）の可否を確認する
