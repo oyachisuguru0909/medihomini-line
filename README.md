@@ -38,6 +38,13 @@
 | 申込リンク | 申し込みページのリンクを出す（テスト用） |
 | 自分の登録を解除 | 自分のLINEを会員から外す（申し込みのテスト用） |
 
+**頭脳（Claude API）**（`lib/brain/`。いまは原稿づくりの中身まで。LINEの画面とはまだつないでいない）
+- 原稿づくり：事業所カルテの情報から、ジョブメドレーの管理画面の12項目をつくる（Opus 5.5・effort max・ストリーム）。1つの項目の直し方を3案つくる
+- 書き方の知識は、原稿作成ツール（Manuscript Studio）のものをそのまま使う。ツール側を直したら `node scripts/sync-manuscript-knowledge.mjs <ManuscriptStudio.jsxのパス> <コミットID>` で写し直す（`lib/brain/knowledge/jobmedley.js` は手で直さない）
+- そのうえで、メディホー mini の決まりで上書きする：事実だけ（ないものは「（要確認）」）、スタッフの声は実際の声だけ（なければ入れない）、オープン前は声を入れずオープニングスタッフの見せ方、✔（✅は使わない）、ほかの求人と同じタイトルにしない
+- できた原稿は、決まりに合っているかを自動で確かめる（足りない項目、作った声、同じタイトル、危ないHTML、（要確認）の項目）
+- モデルと設定は `lib/brain/models.js` だけで切り替える（原稿など＝Opus 5.5のmax、スカウトの書き分け＝Opus 5.5のhigh、やりとり＝Sonnet 5.5）
+
 **規約などのページ**（ビルドのたびに `docs/legal/*.md` から `public/` に書き出す）
 
 | ページ | 元の文章 |
@@ -87,6 +94,8 @@
 | `DATABASE_URL` ほか | VercelとNeonをつないだときに自動で入る（手で入れない） |
 | `ADMIN_LINE_USER_IDS` | 管理者のLINEのユーザーID（U から始まる）。複数ならカンマ区切り。LINE Developers → チャネル基本設定のいちばん下「あなたのユーザーID」 |
 | `LIFF_ID` | 登録ページ（LIFF）のID。これがないと招待をつくれない（LINE Developers → LINEログインのチャネル → LIFF） |
+| `ANTHROPIC_API_KEY` | 頭脳（Claude API）のキー。Secretで入れる（チャットには貼らない） |
+| `BRAIN_CREATIVE_MODEL` など | ふだんは不要（モデルを切り替えるときだけ。`lib/brain/models.js` を参照） |
 | `LIFF_SIGNUP_ID` | 申し込みページ（LIFF）のID。同じLINEログインのチャネルに、申し込み用のLIFFをもう1つ追加してつくる |
 | `STRIPE_SECRET_KEY` | Stripeのシークレットキー（テスト中はテスト環境のキー、リリース時に本番のキーに差し替え）。秘密の値なので「Secret」で入れる |
 | `STRIPE_WEBHOOK_SECRET` | Stripeの通知の署名シークレット（Stripe → Webhook → このサーバーの送信先 → 署名シークレット）。秘密の値なので「Secret」で入れる |
