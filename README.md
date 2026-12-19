@@ -17,6 +17,7 @@
   - 招待は1回限り・代表者30日／担当者7日
 - 代表者：［契約・担当者］→［担当者を招待］で、担当者用の招待リンクをつくって送れる（［LINEで送る］で送り先を選べる）
 - 代表者の登録は、本番ではLINEからの申し込み・支払いで自動（Stripeとつないでから）。それまでのテストと例外は、管理者のコマンドで招待を出す
+- 会員用リッチメニュー（`assets/richmenu-member.png`）は、本番デプロイのときに自動で登録する。画像かボタンが変わったときだけ登録し直し、会員全員に表示して古いものを消す。新しく登録した人にも表示する
 
 **管理者のコマンド**（`ADMIN_LINE_USER_IDS` に入っている人がLINEで送る）
 
@@ -45,7 +46,9 @@
 | `lib/store.js` | データベースの読み書き |
 | `lib/migrate.js` | データベースの表のつくり（版ごと） |
 | `lib/line.js` | LINEとのやりとり（署名・返信・プッシュ・プロフィール・リッチメニュー・IDトークンの確認） |
-| `scripts/migrate.js` | 本番デプロイのときに、表を最新の版にそろえる（`vercel.json` の buildCommand） |
+| `scripts/build.js` | 本番デプロイのときに、表を最新の版にそろえ、会員用リッチメニューを最新にする（`vercel.json` の buildCommand） |
+| `lib/richmenu.js` | 会員用リッチメニュー（ボタンの位置と動き、登録と切り替え） |
+| `assets/richmenu-member.png` | 会員用リッチメニューの画像（2500×1686）。`python3 scripts/make_richmenu_image.py` でつくり直せる |
 | `test/` | 自動テスト（`npm test`。データベースはPGliteで本物と同じPostgresを使う） |
 
 ## 環境変数（Vercel → Settings → Environment Variables）
@@ -58,7 +61,7 @@
 | `ADMIN_LINE_USER_IDS` | 管理者のLINEのユーザーID（U から始まる）。複数ならカンマ区切り。LINE Developers → チャネル基本設定のいちばん下「あなたのユーザーID」 |
 | `LIFF_ID` | 登録ページ（LIFF）のID。これがないと招待をつくれない（LINE Developers → LINEログインのチャネル → LIFF） |
 | `LINE_LOGIN_CHANNEL_ID` | ふだんは不要（LIFF IDの前半から取る） |
-| `MEMBER_RICHMENU_ID` | 会員用リッチメニューのID（つくったあとに入れる） |
+| `MEMBER_RICHMENU_ID` | ふだんは不要（デプロイのときに登録したIDをデータベースに残す）。別のメニューを使いたいときだけ |
 | `RELEASED` | リリース後に `true` にする。契約前メニューの返事をWebhookが送るようになる |
 | `SIGNUP_URL` | 申し込みページのURL（［料金・申し込み］の返事に申し込みボタンが付く） |
 
@@ -66,7 +69,7 @@
 
 ## データベース
 
-- 表：`organizations`（契約）、`facilities`（事業所）、`line_users`（LINEの友だち。会員なら契約と役割）、`invites`（招待。`code` 列は招待リンクの合言葉）
+- 表：`organizations`（契約）、`facilities`（事業所）、`line_users`（LINEの友だち。会員なら契約と役割）、`invites`（招待。`code` 列は招待リンクの合言葉）、`settings`（仕組みの設定。会員用リッチメニューのIDなど）
 - 表を変えるときは `lib/migrate.js` の末尾に新しい版を足す（本番に入った版は書き換えない）。本番にpushすると、デプロイのときに自動で入る
 - 中身は Vercel → Storage → medihomini-db →［データエディタ］で見られる
 

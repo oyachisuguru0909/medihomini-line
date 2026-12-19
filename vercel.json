@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node scripts/migrate.js",
+  "buildCommand": "node scripts/build.js",
   "outputDirectory": "public",
   "regions": ["iad1"]
 }

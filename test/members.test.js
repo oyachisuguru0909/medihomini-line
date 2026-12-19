@@ -8,6 +8,7 @@ import { handleRegister, REGISTER_TEXTS, registeredText, resetBotCache } from '.
 import { TEXTS, ADMIN_HELP, inviteMessages } from '../lib/handler.js';
 import { CONTRACTED_TEXT } from '../lib/replies.js';
 import { createTestDb, fakeLine } from './helpers.js';
+import { ensureMemberRichMenu, resetMemberRichMenuCache } from '../lib/richmenu.js';
 
 const SECRET = 'test-secret';
 const LIFF_ID = '1657000000-AbCdEfGh';
@@ -27,6 +28,7 @@ before(async () => {
 beforeEach(async () => {
   await t.reset();
   resetBotCache();
+  resetMemberRichMenuCache();
 });
 
 const sign = (body) => createHmac('sha256', SECRET).update(body).digest('base64');
@@ -243,4 +245,12 @@ test('法人名が長くて［LINEで送る］のリンクがLINEの上限を超
   });
   assert.equal(messages[0].type, 'text');
   assert.match(messages[1].text, /liff\.line\.me/);
+});
+
+test('登録すると、データベースに残っている会員用メニューに切り替わる（環境変数なしで）', async () => {
+  await ensureMemberRichMenu(t.db, { accessToken: 'token', image: Buffer.from('png'), fetchImpl: fakeLine() });
+  const { messages } = await send(msg('Uadmin', '契約登録 A'));
+  const line = fakeLine({ profiles });
+  await register(tokenIn(messages), 'Uowner', { line });
+  assert.ok(line.calls.some((c) => c.method === 'POST' && c.path === '/v2/bot/user/Uowner/richmenu/richmenu-1'));
 });

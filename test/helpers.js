@@ -23,7 +23,7 @@ export async function createTestDb() {
   return {
     pg,
     db,
-    reset: () => pg.exec('TRUNCATE invites, line_users, facilities, organizations RESTART IDENTITY CASCADE'),
+    reset: () => pg.exec('TRUNCATE invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE'),
   };
 }
 
@@ -31,16 +31,37 @@ export async function createTestDb() {
  * LINEのAPIのかわり。呼ばれた内容を calls に残す。
  * profiles: { userId: 表示名 }、failProfile: プロフィール取得を失敗させる
  */
-export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotInfo = false } = {}) {
+export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotInfo = false, richMenus = new Set(), failUpload = false } = {}) {
   const calls = [];
+  let richMenuSeq = richMenus.size;
   const json = (body, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const fn = async (url, init = {}) => {
     const u = new URL(url);
     const call = { url: String(url), path: u.pathname, method: init.method ?? 'GET', init };
-    const isJson = String(init.headers?.['Content-Type'] ?? '').includes('json');
-    call.body = init.body ? (isJson ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body))) : undefined;
+    const contentType = String(init.headers?.['Content-Type'] ?? '');
+    if (!init.body) call.body = undefined;
+    else if (contentType.includes('json')) call.body = JSON.parse(init.body);
+    else if (contentType.startsWith('image/')) call.body = { bytes: init.body.length };
+    else call.body = Object.fromEntries(new URLSearchParams(init.body));
     calls.push(call);
+    // リッチメニュー（つくる・画像・確認・削除・まとめて表示）
+    const rm = u.pathname.match(/^\/v2\/bot\/richmenu(?:\/([^/]+))?(\/content)?$/);
+    if (rm && u.pathname !== '/v2/bot/richmenu/bulk/link') {
+      const [, id, content] = rm;
+      if (!id && call.method === 'POST') {
+        const newId = `richmenu-${++richMenuSeq}`;
+        richMenus.add(newId);
+        return json({ richMenuId: newId });
+      }
+      if (content) return failUpload ? json({ message: 'bad image' }, 400) : json({});
+      if (call.method === 'GET') return richMenus.has(id) ? json({ richMenuId: id }) : json({ message: 'not found' }, 404);
+      if (call.method === 'DELETE') {
+        richMenus.delete(id);
+        return json({});
+      }
+    }
+    if (u.pathname === '/v2/bot/richmenu/bulk/link') return new Response(null, { status: 202 });
     if (u.pathname === '/v2/bot/message/reply' || u.pathname === '/v2/bot/message/push') return json({});
     if (u.pathname === '/oauth2/v2.1/verify') {
       // にせのIDトークンは「id-ユーザーID」。それ以外は本物でない扱い
@@ -62,6 +83,7 @@ export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotI
   };
   fn.calls = calls;
   fn.replies = () => calls.filter((c) => c.path === '/v2/bot/message/reply').map((c) => c.body.messages);
+  fn.richMenus = richMenus;
   fn.pushes = () => calls.filter((c) => c.path === '/v2/bot/message/push').map((c) => c.body);
   return fn;
 }
