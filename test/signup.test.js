@@ -10,6 +10,7 @@ import { keywordReply } from '../lib/replies.js';
 import { handleLiffSignupPage } from '../lib/liff-signup-page.js';
 import { createOrganization, createInvite, redeemInvite, findMember } from '../lib/store.js';
 import { ensureMemberRichMenu, resetMemberRichMenuCache } from '../lib/richmenu.js';
+import { TERMS_VERSION } from '../lib/legal.js';
 import { createTestDb, fakeLine } from './helpers.js';
 
 const WHSEC = 'whsec_test';
@@ -58,12 +59,13 @@ function fakeApis({ prices = true, taxRates = true } = {}) {
   return fn;
 }
 
-const signup = async (userId, { e = env, apis = fakeApis(), idToken } = {}) => {
+const NOW = Date.parse('2027-01-05T01:23:45.000Z');
+const signup = async (userId, { e = env, apis = fakeApis(), idToken, agreed = true, termsVersion = TERMS_VERSION } = {}) => {
   const req = new Request('https://medihomini-line.vercel.app/api/signup', {
     method: 'POST',
-    body: JSON.stringify({ idToken: idToken ?? `id-${userId}` }),
+    body: JSON.stringify({ idToken: idToken ?? `id-${userId}`, agreed, termsVersion }),
   });
-  const res = await handleSignup(req, e, { fetch: apis, db: t.db, log: () => {} });
+  const res = await handleSignup(req, e, { fetch: apis, db: t.db, log: () => {}, now: NOW });
   return { status: res.status, body: await res.json(), apis };
 };
 
@@ -89,6 +91,7 @@ const completed = (userId, { sub = 'sub_1', cus = 'cus_1', org = '社会福祉�
     mode: 'subscription',
     payment_status: 'paid',
     client_reference_id: userId,
+    metadata: { line_user_id: userId, terms_version: TERMS_VERSION, terms_agreed_at: '2027-01-05T01:23:45.000Z' },
     customer: cus,
     subscription: sub,
     custom_fields: [
@@ -127,6 +130,9 @@ test('申し込み：月額と着手金に消費税10%を付けて、LINEのID�
   assert.equal(p['line_items[1][tax_rates][0]'], 'txr_10');
   assert.equal(p['custom_fields[0][label][custom]'], '法人名');
   assert.equal(p.success_url, 'https://medihomini-line.vercel.app/api/signup-done');
+  assert.equal(p['metadata[terms_version]'], TERMS_VERSION, '同意した規約の版を持たせる');
+  assert.equal(p['metadata[terms_agreed_at]'], '2027-01-05T01:23:45.000Z');
+  assert.equal(p['subscription_data[metadata][terms_version]'], TERMS_VERSION);
   const prices = apis.stripeCalls.find((c) => c.path === '/v1/prices');
   assert.deepEqual(prices.query.getAll('lookup_keys[0]'), ['medihomini_monthly']);
 });
@@ -146,6 +152,18 @@ test('申し込み：ログインが確かめられない・すでに会員・�
   assert.equal(noKey.body.message, SIGNUP_TEXTS.notReady);
 });
 
+test('申し込み：規約に同意していない・古い規約のページから来た、は支払い画面をつくらない', async () => {
+  const noAgree = await signup('Unew', { agreed: false });
+  assert.equal(noAgree.status, 400);
+  assert.equal(noAgree.body.message, SIGNUP_TEXTS.needAgreement);
+  assert.equal(noAgree.apis.stripeCalls.length, 0);
+
+  const stale = await signup('Unew', { termsVersion: '2000-01-01' });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.message, SIGNUP_TEXTS.termsUpdated);
+  assert.equal(stale.apis.stripeCalls.length, 0);
+});
+
 test('申し込み：Stripeに料金か税率がなければ、支払い画面をつくらない', async () => {
   const res = await signup('Unew', { apis: fakeApis({ taxRates: false }) });
   assert.equal(res.status, 500);
@@ -161,8 +179,12 @@ test('支払い完了：契約・事業所・代表者をつくり、会員用�
   assert.equal(member.organization_name, '社会福祉法人テスト会');
   assert.equal(member.role, 'owner');
   assert.equal(member.display_name, '田中 一郎');
-  const [org] = await t.db.query('SELECT stripe_customer_id, stripe_subscription_id, status FROM organizations');
-  assert.deepEqual(org, { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1', status: 'active' });
+  const [org] = await t.db.query('SELECT stripe_customer_id, stripe_subscription_id, status, terms_version, terms_agreed_at FROM organizations');
+  assert.deepEqual(
+    { ...org, terms_agreed_at: new Date(org.terms_agreed_at).toISOString() },
+    { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1', status: 'active', terms_version: TERMS_VERSION, terms_agreed_at: '2027-01-05T01:23:45.000Z' },
+    '同意した規約の版と日時を残す',
+  );
   const [facility] = await t.db.query('SELECT name FROM facilities');
   assert.equal(facility.name, 'テスト事業所');
   assert.ok(apis.line.calls.some((c) => c.path === '/v2/bot/user/Unew/richmenu/richmenu-1'));
@@ -210,12 +232,16 @@ test('リリース後の［料金・申し込み］の［申し込む］は、�
   assert.equal(button.template.actions[0].uri, 'https://liff.line.me/2013274470-Signup01');
 });
 
-test('申し込みページは、金額（税込みの合計も）と12か月契約を見せてから、支払い画面へ進む', async () => {
+test('申し込みページは、金額と大事な条件を見せ、規約への同意（チェック）を取ってから支払い画面へ進む', async () => {
   const res = handleLiffSignupPage(new Request('https://x/api/liff/signup'), env);
   const html = await res.text();
-  for (const s of ['9,800円（税別）', '30,000円（税別）', '43,780円（税込）', '10,780円（税込）', '12か月契約', 'お支払いへ進む']) {
+  for (const s of ['9,800円（税別）', '30,000円（税別）', '43,780円（税込）', '10,780円（税込）', '契約期間は12か月', '途中で解約することはできません', '保証するサービスではありません']) {
     assert.ok(html.includes(s), s);
   }
+  assert.match(html, /<input type="checkbox" id="agree">/);
+  assert.match(html, /<button id="pay" class="btn" type="button" disabled>同意してお支払いへ進む<\/button>/, 'チェックするまで押せない');
+  for (const href of ['/terms', '/privacy', '/tokushoho']) assert.ok(html.includes(`href="${href}"`), href);
+  assert.ok(html.includes(JSON.stringify(TERMS_VERSION)), '同意する規約の版を送る');
   assert.equal(handleLiffSignupPage(new Request('https://x/'), {}).status, 503);
 });
 

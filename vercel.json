@@ -1,5 +1,6 @@
 {
   "buildCommand": "node scripts/build.js",
   "outputDirectory": "public",
+  "cleanUrls": true,
   "regions": ["iad1"]
 }

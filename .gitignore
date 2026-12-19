@@ -3,3 +3,7 @@ node_modules/
 .env
 .env.*
 .DS_Store
+# ビルドで書き出す規約などのページ（元は docs/legal/*.md）
+/public/terms.html
+/public/privacy.html
+/public/tokushoho.html
