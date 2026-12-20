@@ -139,7 +139,7 @@
     app.append(
       h('label', {}, '契約'),
       select,
-      org.facilities.map(facilityCard),
+      ...org.facilities.map((f) => facilityCard(f)),
       h('div', { class: 'card' }, h('details', {}, h('summary', {}, '＋ 事業所を足す'), form(facilityFields(), {}, '事業所を足す', async (data) => {
         await api('saveFacility', { facility: { ...data, organizationId: org.id } });
         toast('事業所を足しました');
