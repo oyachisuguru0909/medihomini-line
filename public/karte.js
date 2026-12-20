@@ -4,11 +4,18 @@
   'use strict';
   const C = window.KARTE_CONFIG;
   const $ = (id) => document.getElementById(id);
-  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [] }, orgId: null, brainReady: false };
+  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [], onboarding: [], refreshFields: [], metrics: [], lastWeek: null }, orgId: null, brainReady: false };
   let idToken = null;
 
   const AGE_BANDS = ['20代前半', '20代後半', '30代前半', '30代後半', '40代前半', '40代後半', '50代前半', '50代後半', '60代以上'];
   const STATUS = [['draft', '準備中'], ['active', '掲載中'], ['stopped', '停止中']];
+  const WEEKLY_STATUS = { sending: '送っています', sent: '送りました', failed: '送れませんでした' };
+  const MONTHLY_STATUS = { preparing: '準備中（頭脳の仕事待ち）', sending: '送っています', sent: '送りました', failed: '送れませんでした' };
+
+  // 週（日曜日の 'YYYY-MM-DD'）の計算
+  const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  const range = (w) => `${md(w)}〜${md(addDays(w, 6))}`;
 
   /** 要素をつくる。h('div', {class: 'card'}, '文字', 子要素, [子要素の配列]) */
   function h(tag, attrs, ...children) {
@@ -95,6 +102,7 @@
     { k: 'targetPersona', label: 'ターゲット人材', type: 'textarea' },
     { k: 'notes', label: 'メモ', type: 'textarea' },
     { k: 'status', label: '状態', type: 'select', options: STATUS },
+    { k: 'lastEditedAt', label: '媒体で原稿を最後に直した日（新着表示の判断に使う。新着のための1文字の変更は入れない）', type: 'date' },
   ];
 
   function input(f, value) {
@@ -160,7 +168,8 @@
     app.append(
       h('label', {}, '契約'),
       select,
-      ...org.facilities.map((f) => facilityCard(f)),
+      orgCard(org),
+      ...org.facilities.map((f) => facilityCard(f, org)),
       h('div', { class: 'card' }, h('details', {}, h('summary', {}, '＋ 事業所を足す'), form(facilityFields(), {}, '事業所を足す', async (data) => {
         await api('saveFacility', { facility: { ...data, organizationId: org.id } });
         toast('事業所を足しました');
@@ -170,7 +179,107 @@
     app.hidden = false;
   }
 
-  function facilityCard(f) {
+  // ───── 契約の設定と配信 ─────
+  function orgCard(org) {
+    const ob = org.onboarding || {};
+    const items = state.options.onboarding;
+    const checks = items.map((item) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', name: item.key, checked: Boolean(ob[item.key]) }), item.label,
+      ob[item.key] ? h('span', { class: 'muted' }, `（${ob[item.key]}）`) : null));
+    const fieldSel = h('select', { name: 'refreshField' }, state.options.refreshFields.map((f) => h('option', { value: f.key }, f.label)));
+    fieldSel.value = org.refresh_field || 'duties';
+    const btn = h('button', { class: 'primary', type: 'submit' }, '保存');
+    const settings = h('form', {}, checks, h('label', {}, '新着表示で、文末の1文字（全角スペース）を変える欄（初回のテストで決めて固定）'), fieldSel, h('div', { class: 'row', style: 'margin-top:12px' }, btn));
+    settings.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      try {
+        const onboarding = Object.fromEntries(items.map((i) => [i.key, settings.elements[i.key].checked]));
+        await api('saveOrgSettings', { settings: { organizationId: org.id, onboarding, refreshField: fieldSel.value } });
+        toast('保存しました');
+        await load();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    const done = items.filter((i) => ob[i.key]).length;
+    const weekly = (org.weekly || []).map((w) => h('div', { class: 'muted' }, `週次 ${range(w.week_start)}：${WEEKLY_STATUS[w.status] || w.status}${w.error ? `（${w.error}）` : ''}`));
+    const monthly = (org.monthly || []).map((m) => {
+      const refresh = m.refresh_answer === 'ok' ? (m.refresh_done_at ? '・新着表示：済み' : '・新着表示：受付済み（反映待ち）') : m.refresh_answer === 'skip' ? '・新着表示：今月はしない' : '';
+      const insight = m.has_insights ? '' : m.insights_error ? `・総括なし（${m.insights_error}）` : '';
+      return h('div', { class: 'muted' }, `月次 ${m.month}：${MONTHLY_STATUS[m.status] || m.status}${insight}${refresh}${m.error ? `（${m.error}）` : ''}`);
+    });
+    return h('div', { class: 'card' },
+      h('h2', {}, '契約の設定と配信', h('span', { class: 'badge' }, `打ち合わせ ${done}/${items.length}`)),
+      h('details', {}, h('summary', {}, '初期設計の打ち合わせのチェックリスト・新着表示の欄'), settings),
+      h('h3', {}, '配信'),
+      weekly.length || monthly.length ? [weekly, monthly] : h('p', { class: 'muted' }, 'まだ配信はありません。'),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        twoStep('週次レポートを送る（先週分）', '会員に送る（もう一度押す）', () => deliver('sendWeekly', org)),
+        twoStep('月次の配信をつくる（先月分）', 'つくって送る（もう一度押す）', () => deliver('startMonthly', org)),
+      ),
+      h('p', { class: 'muted' }, 'ふだんは自動です（週次は月曜から、月次は月はじめ）。テストや送り直しのときだけ使ってください。'),
+    );
+  }
+
+  async function deliver(action, org) {
+    try {
+      const r = await api(action, { organizationId: org.id });
+      if (action === 'sendWeekly') toast(r.sent ? '週次レポートを送りました' : '先週の数字がないため、送れませんでした');
+      else toast(!r.started ? 'つくれませんでした（掲載中の求人がありません）' : r.sent ? '月次の配信を送りました' : '月次の配信をつくり始めました。頭脳の仕事が終わりしだい送ります');
+      await load();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  // ───── 毎週の数字（実行システムができるまでは、ここで入れる） ─────
+  function metricsSection(j, org) {
+    const cols = state.options.metrics;
+    const media = org.airwork_option ? [['jobmedley', 'ジョブメドレー'], ['airwork', 'Airワーク']] : [['jobmedley', 'ジョブメドレー']];
+    const rows = j.metrics || [];
+    const find = (m, w) => rows.find((r) => r.media === m && r.week_start === w);
+    const weeks = state.options.lastWeek ? Array.from({ length: 8 }, (_, i) => addDays(state.options.lastWeek, -7 * i)) : [];
+    const table = h('div', { class: 'scroll' }, h('table', { class: 'metrics' },
+      h('tr', {}, h('th', {}, '週'), media.length > 1 ? h('th', {}, '媒体') : null, cols.map((c) => h('th', {}, c.label))),
+      rows.slice(0, 10).map((r) => h('tr', {},
+        h('td', {}, range(r.week_start)),
+        media.length > 1 ? h('td', {}, r.media === 'airwork' ? 'Air' : 'JM') : null,
+        cols.map((c) => h('td', {}, r[c.key] ?? '－'))))));
+    const weekSel = h('select', {}, weeks.map((w) => h('option', { value: w }, range(w))));
+    const mediaSel = h('select', {}, media.map(([v, l]) => h('option', { value: v }, l)));
+    const inputs = Object.fromEntries(cols.map((c) => [c.key, h('input', { type: 'number', min: '0', step: '1', inputmode: 'numeric' })]));
+    const fill = () => { const r = find(mediaSel.value, weekSel.value); for (const c of cols) inputs[c.key].value = r?.[c.key] ?? ''; };
+    weekSel.addEventListener('change', fill);
+    mediaSel.addEventListener('change', fill);
+    fill();
+    const btn = h('button', { class: 'primary', type: 'submit' }, '数字を保存');
+    const el = h('form', {},
+      h('label', {}, '週（日〜土）'), weekSel,
+      media.length > 1 ? [h('label', {}, '媒体'), mediaSel] : null,
+      h('div', { class: 'grid' }, cols.map((c) => h('div', {}, h('label', {}, c.label), inputs[c.key]))),
+      h('p', { class: 'muted' }, '管理画面で取れない数字は空のままにしてください（レポートに書きません）。'),
+      h('div', { class: 'row' }, btn));
+    el.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      try {
+        const values = Object.fromEntries(cols.map((c) => [c.key, inputs[c.key].value]));
+        const r = await api('saveMetrics', { metrics: { jobPostingId: j.id, media: mediaSel.value, weekStart: weekSel.value, values } });
+        toast(r.weeklySent ? '保存しました。先週の数字がそろったので、週次レポートを送りました' : '保存しました');
+        await load();
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return h('details', {}, h('summary', {}, rows.length ? `数字（週ごと）・最新 ${range(rows[0].week_start)}` : '数字（週ごと）・まだありません'), rows.length ? table : null, el);
+  }
+
+  function facilityCard(f, org) {
     const values = { name: f.name, serviceType: f.service_type, prefecture: f.prefecture, city: f.city, preOpening: f.pre_opening, openingMonth: f.opening_month, features: f.features, notes: f.notes };
     return h('div', { class: 'card' },
       h('h2', {}, f.name, f.service_type ? h('span', { class: 'badge' }, f.service_type) : null, f.pre_opening ? h('span', { class: 'badge' }, `${f.opening_month || ''} OPEN前`) : null),
@@ -180,7 +289,7 @@
         await load();
       })),
       voicesSection(f),
-      jobsSection(f),
+      jobsSection(f, org),
     );
   }
 
@@ -213,9 +322,9 @@
     );
   }
 
-  function jobsSection(f) {
+  function jobsSection(f, org) {
     const items = f.jobs.map((j) => {
-      const values = { jobType: j.job_type, employmentType: j.employment_type, salary: j.salary, workHours: j.work_hours, holidays: j.holidays, duties: j.duties, requirements: j.requirements, welcomed: j.welcomed, benefits: j.benefits, training: j.training, targetPersona: j.target_persona, notes: j.notes, status: j.status };
+      const values = { jobType: j.job_type, employmentType: j.employment_type, salary: j.salary, workHours: j.work_hours, holidays: j.holidays, duties: j.duties, requirements: j.requirements, welcomed: j.welcomed, benefits: j.benefits, training: j.training, targetPersona: j.target_persona, notes: j.notes, status: j.status, lastEditedAt: j.last_edited_at };
       const statusLabel = (STATUS.find(([v]) => v === j.status) || [, j.status])[1];
       return h('div', { class: 'item' },
         h('div', { class: 'row' },
@@ -228,12 +337,13 @@
           toast('保存しました');
           await load();
         })),
+        metricsSection(j, org),
       );
     });
     return h('div', {},
       h('h3', {}, '求人'),
       items.length ? items : h('p', { class: 'muted' }, 'まだありません。'),
-      h('details', {}, h('summary', {}, '＋ 求人を足す'), form(jobFields(), { status: 'draft' }, '求人を足す', async (data) => {
+      h('details', {}, h('summary', {}, '＋ 求人を足す'), form(jobFields().filter((x) => x.k !== 'lastEditedAt'), { status: 'draft' }, '求人を足す', async (data) => {
         await api('saveJob', { job: { ...data, facilityId: f.id } });
         toast('求人を足しました');
         await load();

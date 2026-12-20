@@ -1,5 +1,6 @@
 // 会員ページの動き。lib/liff-mypage.js が読み込む。
-// 契約の状態、求人と最新の原稿（見るだけ）、改善案の依頼の状況、規約のリンク、（代表者は）カードの変更。
+// 契約の状態、求人と最新の原稿（見るだけ）と先週の数字、月報、改善案の依頼の状況、規約のリンク、（代表者は）カードの変更。
+// LINEの月報のボタン（?report=番号）から開いたときは、その月報を先に出す。
 (() => {
   'use strict';
   const C = window.MYPAGE_CONFIG;
@@ -22,6 +23,24 @@
   }
 
   const date = (v) => (v ? new Date(v).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo' }) : '');
+  const num = (v) => (Number.isInteger(v) ? String(v) : '－');
+  const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+  const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  const range = (w) => `${md(w)}〜${md(addDays(w, 6))}`;
+  function diff(cur, prev) {
+    if (!Number.isInteger(cur) || !Number.isInteger(prev) || prev === 0) return null;
+    const p = Math.round(((cur - prev) / prev) * 100);
+    return h('span', { class: p > 0 ? 'up' : p < 0 ? 'down' : '' }, p > 0 ? `+${p}%` : `${p}%`);
+  }
+  function latestText(l) {
+    if (!l) return null;
+    const parts = [
+      Number.isInteger(l.views) ? `閲覧 ${l.views}` : null,
+      Number.isInteger(l.applications) ? `応募 ${l.applications}` : null,
+      Number.isInteger(l.scoutsSent) ? `スカウト 送信${l.scoutsSent}${Number.isInteger(l.scoutReplies) ? `・返信${l.scoutReplies}` : ''}` : null,
+    ].filter(Boolean);
+    return parts.length ? `${l.range}：${parts.join('・')}` : null;
+  }
 
   async function api(action, payload = {}) {
     const res = await fetch('/api/app/member', {
@@ -56,9 +75,17 @@
                 j.manuscriptId ? h('button', { class: 'btn small', type: 'button', onclick: () => openManuscript(j) }, '原稿を見る') : null,
               ),
               h('div', { class: 'muted' }, j.manuscriptId ? `原稿：${date(j.manuscriptAt)} 更新` : '原稿は準備中です'),
+              latestText(j.latest) ? h('div', { class: 'muted' }, `数字 ${latestText(j.latest)}`) : null,
             ))
           : h('p', { class: 'muted' }, '初期設計の打ち合わせのあと、ここに求人と原稿が出ます。'),
         h('div', { id: 'manuscript' }),
+      ),
+      h('div', { class: 'card' },
+        h('h2', {}, '月報'),
+        d.reports.length
+          ? d.reports.map((r) => h('div', { class: 'item' },
+              h('div', { class: 'row' }, h('span', { class: 'grow' }, `${r.label}の月報`), h('button', { class: 'btn small', type: 'button', onclick: () => openReport(r.id) }, '見る'))))
+          : h('p', { class: 'muted' }, '毎月はじめに、先月の月報をLINEでお送りします。'),
       ),
       h('div', { class: 'card' },
         h('h2', {}, '改善案の依頼'),
@@ -77,6 +104,41 @@
       ),
     );
     app.hidden = false;
+  }
+
+  async function openReport(id) {
+    const box = $('report');
+    box.replaceChildren(h('div', { class: 'card' }, h('p', { class: 'muted' }, '月報を読み込んでいます…')));
+    box.scrollIntoView({ behavior: 'smooth' });
+    try {
+      const { report: r } = await api('report', { id });
+      const t = r.totals || {};
+      const p = r.prevTotals || null;
+      const row = (label, key) => h('tr', {}, h('td', {}, label), h('td', {}, num(t[key])), h('td', {}, p ? num(p[key]) : '－'), h('td', {}, p ? diff(t[key], p[key]) || '－' : '－'));
+      const ins = r.insights;
+      const points = (title, list) => [h('h3', {}, title), list.map((x, i) => h('div', { class: 'point' }, h('b', {}, `${i + 1}. ${x.title}`), h('p', {}, x.body)))];
+      box.replaceChildren(h('div', { class: 'card' },
+        h('div', { class: 'row' }, h('h2', { class: 'grow' }, `${r.label}の月報`), h('button', { class: 'btn small', type: 'button', onclick: () => box.replaceChildren() }, '閉じる')),
+        h('p', { class: 'muted' }, `${r.range}（${r.weeks.length}週）${p ? `／前期 ${r.prevRange}` : '／前期の数字はありません'}`),
+        h('div', { class: 'scroll' }, h('table', {},
+          h('tr', {}, h('th', {}, 'ジョブメドレー'), h('th', {}, '今期'), h('th', {}, '前期'), h('th', {}, '増減')),
+          row('応募', 'applications'), row('閲覧', 'views'), row('スカウト送信', 'scouts_sent'), row('スカウト返信', 'scout_replies'))),
+        ins ? [h('h3', {}, '総括'), h('p', {}, ins.summary), points('課題', ins.issues), points('目標', ins.goals)] : h('p', { class: 'muted' }, '総括・課題・目標は準備中です。'),
+        h('h3', {}, '求人別の実績'),
+        r.jobs.map((j) => h('div', { class: 'item' },
+          h('strong', {}, j.label),
+          h('div', { class: 'scroll' }, h('table', {},
+            h('tr', {}, h('th', {}, '週'), h('th', {}, '閲覧'), h('th', {}, '応募'), h('th', {}, 'スカウト送信'), h('th', {}, '返信')),
+            j.weeks.map((w) => h('tr', {}, h('td', {}, range(w.week)), h('td', {}, num(w.views)), h('td', {}, num(w.applications)), h('td', {}, num(w.scouts_sent)), h('td', {}, num(w.scout_replies)))),
+            h('tr', {}, h('td', {}, h('b', {}, '合計')), h('td', {}, num(j.totals.views)), h('td', {}, num(j.totals.applications)), h('td', {}, num(j.totals.scouts_sent)), h('td', {}, num(j.totals.scout_replies))),
+            j.prevTotals ? h('tr', {}, h('td', {}, '前期'), h('td', {}, num(j.prevTotals.views)), h('td', {}, num(j.prevTotals.applications)), h('td', {}, num(j.prevTotals.scouts_sent)), h('td', {}, num(j.prevTotals.scout_replies))) : null,
+          )),
+        )),
+        r.events.length ? [h('h3', {}, 'この期間にしたこと'), r.events.map((e) => h('div', { class: 'muted' }, `${md(e.date)} ${e.text}`))] : null,
+      ));
+    } catch (err) {
+      box.replaceChildren(h('div', { class: 'card' }, h('p', { class: 'muted' }, err.message)));
+    }
   }
 
   async function openManuscript(job) {
@@ -123,6 +185,8 @@
     const d = await api('home');
     $('status').textContent = '';
     render(d);
+    const reportId = Number(new URLSearchParams(location.search).get('report'));
+    if (Number.isInteger(reportId) && reportId > 0) await openReport(reportId);
   }
   main().catch((err) => { $('status').textContent = `読み込めませんでした：${err.message || err}（ページを開き直してください）`; });
 })();

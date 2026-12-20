@@ -278,6 +278,11 @@ test('定期実行：終わったバッチを受け取って知らせる。CRON_
   const cron = (headers = {}, e = env) => handleBrainCron(new Request(`${BASE}/api/cron/brain`, { headers }), e, { db: t.db, fetch, log: () => {} });
   assert.equal((await cron({}, { ...env, CRON_SECRET: 's3cret' })).status, 401);
   const res = await cron({ authorization: 'Bearer s3cret' }, { ...env, CRON_SECRET: 's3cret' });
-  assert.deepEqual(await res.json(), { ok: true, checked: 1, finished: 1 });
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.checked, 1);
+  assert.equal(body.finished, 1);
+  assert.equal(body.weekly.sent, 0, '数字がないので週次レポートは送らない');
+  assert.equal(body.monthly.started, 0, '今月はじめた契約には、毎月の配信をつくらない');
   assert.match(fetch.line.pushes()[0].messages[0].text, /歓迎要件の改善案が3つできました/);
 });
