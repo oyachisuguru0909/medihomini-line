@@ -60,7 +60,7 @@
   }
 
   async function api(action, payload = {}) {
-    const res = await fetch('/api/admin', {
+    const res = await fetch('/api/app/admin', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ idToken, action, ...payload }),

@@ -88,8 +88,8 @@
 | ファイル | 役割 |
 | --- | --- |
 | `api/webhook.js` | LINEのWebhookの入口 |
-| `api/liff/register.js` | 登録ページ（LIFFのエンドポイント） |
-| `api/register.js` | 登録ページから呼ばれる窓口（招待の確認と登録） |
+| `api/liff/[page].js` | LINEの中で開くページ（LIFF）の入口。/api/liff/register・signup・admin・mypage を1つの関数で振り分ける（Vercel Hobbyは1回のデプロイで関数12個までのため） |
+| `api/app/[action].js` | ページから呼ばれる窓口。/api/app/register・signup・admin・member を1つの関数で振り分ける |
 | `lib/webhook.js` | 署名の確認と、返事の送信 |
 | `lib/handler.js` | トークのイベントごとの処理（管理者→会員→契約前の順に見る） |
 | `lib/register.js` | 登録（IDトークンの確認、招待の使用、会員メニューへの切り替え） |
@@ -98,8 +98,8 @@
 | `lib/karte.js` | 事業所カルテ（事業所・求人・スタッフの声）の読み書きと、頭脳に渡す求人の情報 |
 | `lib/admin.js` | カルテのページから呼ばれる窓口（管理者だけ。原稿づくりをバッチに出し、確認のたびに受け取る） |
 | `lib/revisions.js` | 会員の［ジョブメドレー管理］（原稿の見直しの依頼・案・確認・反映待ち・反映済み） |
-| `lib/member-api.js` / `api/member.js` | 会員ページから呼ばれる窓口（自分の契約の分だけ返す） |
-| `lib/liff-mypage.js` / `public/mypage.js` / `api/liff/mypage.js` | 会員ページの中身と動き |
+| `lib/member-api.js` | 会員ページから呼ばれる窓口（自分の契約の分だけ返す） |
+| `lib/liff-mypage.js` / `public/mypage.js` | 会員ページの中身と動き |
 | `lib/card.js` / `api/card.js` | カードの変更（期限つきリンク → Stripeのカスタマーポータル）と、代表者へのお知らせ |
 | `lib/cron.js` / `api/cron/brain.js` | 定期実行（バッチに出した頭脳の仕事を受け取る） |
 | `lib/liff-admin-page.js` / `public/karte.js` | カルテのページの中身と動き |

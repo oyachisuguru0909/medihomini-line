@@ -6,10 +6,10 @@
     "iad1"
   ],
   "functions": {
-    "api/admin.js": {
+    "api/webhook.js": {
       "maxDuration": 300
     },
-    "api/webhook.js": {
+    "api/app/*.js": {
       "maxDuration": 300
     }
   },

@@ -24,7 +24,7 @@
   const date = (v) => (v ? new Date(v).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo' }) : '');
 
   async function api(action, payload = {}) {
-    const res = await fetch('/api/member', {
+    const res = await fetch('/api/app/member', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ idToken, action, ...payload }),
