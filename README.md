@@ -36,6 +36,12 @@
 - 条件そのもの（給与・時間・休日など）は事実なので、頭脳には書き換えさせない。決まりに合わない案（作った声・同じタイトル・崩れたHTML）は落とす
 - 1契約あたりの依頼は1日 `REVISION_DAILY_LIMIT`（ふだんは3回）・1か月 `REVISION_MONTHLY_LIMIT`（ふだんは20回）まで（最大品質は1回ごとの費用が大きいため）。停止中の契約は使えない
 
+**会員ページ**（会員メニューの［会員ページ］→［会員ページを開く］。`https://liff.line.me/LIFF_MYPAGE_ID`）
+- ご契約の状態・ご契約日・最低契約期間の満了日、求人と最新の原稿（見るだけ）、改善案の依頼の状況、規約のリンク
+- 代表者は［カードの変更・請求書の確認］から、カードの変更ページへ進める
+- 見えるのは自分の契約の分だけ（LINEログインで確かめる）。原稿の「直すところ」や使った量などの運営向けの情報は出さない
+- 会員の改善案がつくれなかったときは、運営のLINEにも理由を知らせる
+
 **管理者のコマンド**（`ADMIN_LINE_USER_IDS` に入っている人がLINEで送る）
 
 | 送る文字 | すること |
@@ -92,6 +98,8 @@
 | `lib/karte.js` | 事業所カルテ（事業所・求人・スタッフの声）の読み書きと、頭脳に渡す求人の情報 |
 | `lib/admin.js` | カルテのページから呼ばれる窓口（管理者だけ。原稿づくりをバッチに出し、確認のたびに受け取る） |
 | `lib/revisions.js` | 会員の［ジョブメドレー管理］（原稿の見直しの依頼・案・確認・反映待ち・反映済み） |
+| `lib/member-api.js` / `api/member.js` | 会員ページから呼ばれる窓口（自分の契約の分だけ返す） |
+| `lib/liff-mypage.js` / `public/mypage.js` / `api/liff/mypage.js` | 会員ページの中身と動き |
 | `lib/card.js` / `api/card.js` | カードの変更（期限つきリンク → Stripeのカスタマーポータル）と、代表者へのお知らせ |
 | `lib/cron.js` / `api/cron/brain.js` | 定期実行（バッチに出した頭脳の仕事を受け取る） |
 | `lib/liff-admin-page.js` / `public/karte.js` | カルテのページの中身と動き |
@@ -125,6 +133,7 @@
 | `ANTHROPIC_API_KEY` | 頭脳（Claude API）のキー。Secretで入れる（チャットには貼らない） |
 | `BRAIN_CREATIVE_MODEL` など | ふだんは不要（モデルを切り替えるときだけ。`lib/brain/models.js` を参照） |
 | `LIFF_SIGNUP_ID` | 申し込みページ（LIFF）のID。同じLINEログインのチャネルに、申し込み用のLIFFをもう1つ追加してつくる |
+| `LIFF_MYPAGE_ID` | 会員ページ（LIFF）のID。同じLINEログインのチャネルに、会員ページ用のLIFFを追加してつくる（エンドポイントは https://（ドメイン）/api/liff/mypage） |
 | `STRIPE_SECRET_KEY` | Stripeのシークレットキー（テスト中はテスト環境のキー、リリース時に本番のキーに差し替え）。秘密の値なので「Secret」で入れる |
 | `STRIPE_WEBHOOK_SECRET` | Stripeの通知の署名シークレット（Stripe → Webhook → このサーバーの送信先 → 署名シークレット）。秘密の値なので「Secret」で入れる |
 | `LINE_LOGIN_CHANNEL_ID` | ふだんは不要（LIFF IDの前半から取る） |

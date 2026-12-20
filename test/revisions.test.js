@@ -155,6 +155,8 @@ test('改善案：決まりに合わない案（作った声・同じタイト�
   const bad = apis({ answer: () => succeeded('【案1】\nM.Tさん（30代）の声\n\n【案2】\nスタッフの声：楽しいです') });
   await send(pb('Ustaff', `m=why&j=${j.id}&f=appeal&r=readable`), { fetch: bad });
   assert.equal(bad.line.pushes()[0].messages[0].text, REVISION_TEXTS.failed);
+  const notice = bad.line.pushes().find((p) => p.to === 'Uadmin');
+  assert.match(notice.messages[0].text, /^【お知らせ】改善案をつくれませんでした（依頼#\d+・社会福祉法人テスト会）\n理由：決まりに合う案ができませんでした/);
   assert.equal((await t.db.query('SELECT status FROM revision_requests'))[0].status, 'failed');
 
   const fetch = apis();
