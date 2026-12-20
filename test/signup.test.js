@@ -3,7 +3,7 @@ import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { formEncode, verifyStripeSignature } from '../lib/stripe.js';
-import { handleSignup, resetSignupCache, SIGNUP_TEXTS } from '../lib/signup.js';
+import { handleSignup, handleSignupDone, resetSignupCache, SIGNUP_TEXTS } from '../lib/signup.js';
 import { handleStripeWebhook, WELCOME_TEXT, NOT_OWNER_TEXT } from '../lib/stripe-webhook.js';
 import { handleWebhook } from '../lib/webhook.js';
 import { keywordReply } from '../lib/replies.js';
@@ -73,7 +73,7 @@ const stripeEvent = (type, object) => ({ id: `evt_${Math.random()}`, type, data:
 const signStripe = (payload, secret = WHSEC, ts = Math.floor(Date.now() / 1000)) =>
   `t=${ts},v1=${createHmac('sha256', secret).update(`${ts}.${payload}`).digest('hex')}`;
 
-async function deliver(event, { apis = fakeApis(), signature } = {}) {
+async function deliver(event, { apis = fakeApis(), signature, e = env } = {}) {
   const payload = JSON.stringify(event);
   const req = new Request('https://medihomini-line.vercel.app/api/stripe/webhook', {
     method: 'POST',
@@ -81,7 +81,7 @@ async function deliver(event, { apis = fakeApis(), signature } = {}) {
     body: payload,
   });
   const logs = [];
-  const res = await handleStripeWebhook(req, env, { fetch: apis, db: t.db, log: (...a) => logs.push(a) });
+  const res = await handleStripeWebhook(req, e, { fetch: apis, db: t.db, log: (...a) => logs.push(a) });
   return { status: res.status, text: await res.text(), apis, logs };
 }
 
@@ -189,6 +189,22 @@ test('支払い完了：契約・事業所・代表者をつくり、会員用�
   assert.equal(facility.name, 'テスト事業所');
   assert.ok(apis.line.calls.some((c) => c.path === '/v2/bot/user/Unew/richmenu/richmenu-1'));
   assert.deepEqual(apis.line.pushes(), [{ to: 'Unew', messages: [{ type: 'text', text: WELCOME_TEXT('社会福祉法人テスト会') }] }]);
+});
+
+test('打ち合わせの予約ページ（SCHEDULING_URL）があれば、支払い後のお知らせとありがとうページに日時を選ぶリンクを出す', async () => {
+  const url = 'https://www.jicoo.com/t/ominas/e/oO39RK4C';
+  const { apis } = await deliver(completed('Unew'), { e: { ...env, SCHEDULING_URL: url } });
+  const [push] = apis.line.pushes();
+  assert.equal(push.messages[0].text, WELCOME_TEXT('社会福祉法人テスト会', url));
+  assert.match(push.messages[0].text, /下のリンクから、ご都合のよい日時を選んでください。\nhttps:\/\/www\.jicoo\.com\/t\/ominas\/e\/oO39RK4C/);
+
+  const page = async (e, q = '') => (await handleSignupDone(new Request(`https://medihomini-line.vercel.app/api/signup-done${q}`), e, { fetch: fakeLine() })).text();
+  const withUrl = await page({ ...env, SCHEDULING_URL: url });
+  assert.ok(withUrl.includes(`<a class="btn" href="${url}">打ち合わせの日時を選ぶ</a>`));
+  assert.ok(!(await page(env)).includes('打ち合わせの日時を選ぶ'));
+  assert.ok((await page(env)).includes('担当からLINEでご連絡します'));
+  assert.ok(!(await page({ ...env, SCHEDULING_URL: url }, '?canceled=1')).includes('打ち合わせの日時を選ぶ'), '中止したときは出さない');
+  assert.ok(!(await page({ ...env, SCHEDULING_URL: 'javascript:alert(1)' })).includes('打ち合わせの日時を選ぶ'), 'https以外は出さない');
 });
 
 test('支払い完了の通知が2回来ても、契約は1つだけで、お知らせも1回', async () => {
