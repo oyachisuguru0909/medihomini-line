@@ -257,7 +257,7 @@
     box.scrollIntoView({ behavior: 'smooth' });
     const timer = setInterval(async () => {
       const el = $('elapsed');
-      if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)}秒（数分かかることがあります）`;
+      if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)}秒（混み具合により数分〜1時間ほど。できたらLINEでも知らせます。このページは閉じても大丈夫です）`;
       try {
         const { job: j } = await api('job', { id: jobId });
         if (j.status === 'done' && j.manuscript) {
@@ -272,7 +272,7 @@
         clearInterval(timer);
         toast(err.message, true);
       }
-    }, 5000);
+    }, 15000);
   }
 
   async function openManuscript(id, title) {

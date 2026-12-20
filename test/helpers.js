@@ -25,7 +25,7 @@ export async function createTestDb() {
     db,
     reset: () =>
       pg.exec(
-        'TRUNCATE brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
+        'TRUNCATE card_links, revision_requests, brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
       ),
   };
 }
@@ -88,5 +88,60 @@ export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotI
   fn.replies = () => calls.filter((c) => c.path === '/v2/bot/message/reply').map((c) => c.body.messages);
   fn.richMenus = richMenus;
   fn.pushes = () => calls.filter((c) => c.path === '/v2/bot/message/push').map((c) => c.body);
+  return fn;
+}
+
+/**
+ * Claude API（Message Batches API）のにせもの。
+ * answer(params, customId) が結果（succeeded() など）を返す。endedAfterChecks 回目の状態確認で「終わった」にする
+ */
+export function fakeBatches({ answer, endedAfterChecks = 1, createStatus = 200 } = {}) {
+  const batches = new Map();
+  const calls = [];
+  let seq = 0;
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const fn = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method ?? 'GET';
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ path: u.pathname, method, body, headers: init.headers });
+    if (u.pathname === '/v1/messages/batches' && method === 'POST') {
+      if (createStatus !== 200) return json({ error: { type: 'invalid_request_error', message: 'bad request' } }, createStatus);
+      const id = `msgbatch_${++seq}`;
+      batches.set(id, { requests: body.requests, checks: 0 });
+      return json({ id, type: 'message_batch', processing_status: 'in_progress' });
+    }
+    const m = u.pathname.match(/^\/v1\/messages\/batches\/([^/]+)(\/results)?$/);
+    if (m && batches.has(m[1])) {
+      const b = batches.get(m[1]);
+      if (m[2]) return new Response(`${b.requests.map((r) => JSON.stringify({ custom_id: r.custom_id, result: answer(r.params, r.custom_id) })).join('\n')}\n`);
+      b.checks += 1;
+      return json({ id: m[1], processing_status: b.checks >= endedAfterChecks ? 'ended' : 'in_progress' });
+    }
+    return json({ error: { type: 'not_found_error', message: 'not found' } }, 404);
+  };
+  fn.calls = calls;
+  fn.batches = batches;
+  fn.created = () => calls.filter((c) => c.path === '/v1/messages/batches' && c.method === 'POST').map((c) => c.body.requests[0]);
+  return fn;
+}
+
+/** バッチの「成功」の結果（考えた部分のあとに本文） */
+export const succeeded = (text, model = 'claude-opus-5-5') => ({
+  type: 'succeeded',
+  message: { model, stop_reason: 'end_turn', usage: { output_tokens: 10 }, content: [{ type: 'thinking', thinking: '…' }, { type: 'text', text }] },
+});
+
+/** LINE・Claude・Stripe のにせものを、行き先で振り分ける */
+export function routeFetch({ line, claude, stripe }) {
+  const fn = async (url, init = {}) => {
+    const host = new URL(url).host;
+    if (host === 'api.anthropic.com' && claude) return claude(url, init);
+    if (host === 'api.stripe.com' && stripe) return stripe(url, init);
+    return line(url, init);
+  };
+  fn.line = line;
+  fn.claude = claude;
+  fn.stripe = stripe;
   return fn;
 }

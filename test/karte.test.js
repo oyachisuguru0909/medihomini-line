@@ -9,7 +9,7 @@ import { getBrainJob, STALE_AFTER_MS } from '../lib/brain/jobs.js';
 import { FIELDS } from '../lib/brain/manuscript.js';
 import { handleLiffAdminPage } from '../lib/liff-admin-page.js';
 import { handleWebhook } from '../lib/webhook.js';
-import { createTestDb, fakeLine } from './helpers.js';
+import { createTestDb, fakeLine, fakeBatches, succeeded, routeFetch } from './helpers.js';
 
 const env = {
   LINE_CHANNEL_SECRET: 'line-secret',
@@ -27,25 +27,9 @@ before(async () => {
 beforeEach(() => t.reset());
 
 const SAMPLE = FIELDS.map((f) => `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n■ ${f.label}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${f.key === 'appeal' ? '<div><p>✔ 月給24万円〜</p></div>' : `${f.label}の本文`}`).join('\n\n');
-const sse = (text) => {
-  const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
-  return ev('message_start', { message: { model: 'claude-opus-5-5', usage: {} } }) + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text } }) + ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 10 } });
-};
-
-/** LINE＋Claudeのにせもの */
-function fakeApis({ claude = () => new Response(sse(SAMPLE)) } = {}) {
-  const line = fakeLine({ profiles: { Uadmin: '管理者' } });
-  const claudeCalls = [];
-  const fn = async (url, init = {}) => {
-    if (String(url).startsWith('https://api.anthropic.com/')) {
-      claudeCalls.push(JSON.parse(init.body));
-      return claude();
-    }
-    return line(url, init);
-  };
-  fn.line = line;
-  fn.claudeCalls = claudeCalls;
-  return fn;
+/** LINE＋Claude（バッチ）のにせもの */
+function fakeApis({ answer = () => succeeded(SAMPLE), endedAfterChecks = 1, createStatus = 200 } = {}) {
+  return routeFetch({ line: fakeLine({ profiles: { Uadmin: '管理者' } }), claude: fakeBatches({ answer, endedAfterChecks, createStatus }) });
 }
 
 async function admin(action, payload = {}, { user = 'Uadmin', e = env, apis = fakeApis(), pending = [] } = {}) {
@@ -138,52 +122,79 @@ test('管理者の窓口：カルテを読み書きできる。まちがいは40
   assert.equal((await admin('karte', {}, { e: { ...env, ANTHROPIC_API_KEY: '' } })).body.brainReady, false);
 });
 
-test('原稿をつくる：すぐ返事をして後ろでつくり、保存して、できたらLINEで知らせる', async () => {
+test('原稿をつくる：バッチに出してすぐ返事をし、終わっていれば確認のときに受け取って保存し、LINEで知らせる', async () => {
   const { j } = await seed();
-  const pending = [];
-  const apis = fakeApis();
-  const res = await admin('generate', { jobPostingId: j.id }, { apis, pending });
+  const apis = fakeApis({ endedAfterChecks: 2 });
+  const res = await admin('generate', { jobPostingId: j.id }, { apis });
   assert.equal(res.status, 200);
   const { jobId } = res.body;
-  assert.equal((await getBrainJob(t.db, jobId)).status, 'running', '返事の時点では動いている途中');
-  assert.equal(pending.length, 1);
-  assert.equal(await pending[0], 'done');
+  const [request] = apis.claude.created();
+  assert.equal(request.custom_id, `job-${jobId}`);
+  assert.equal(request.params.model, 'claude-opus-5-5');
+  assert.deepEqual(request.params.output_config, { effort: 'max' });
+  assert.equal(request.params.stream, undefined, 'バッチではストリームを使わない');
+  assert.match(request.params.messages[0].content, /【事業所名】すまいる清須/);
 
-  const job = (await admin('job', { id: jobId })).body.job;
+  const first = (await admin('job', { id: jobId }, { apis })).body.job;
+  assert.equal(first.status, 'running', '1回目の確認ではまだ終わっていない');
+  // すぐにもう一度確かめても、間をあけるまではAPIを呼ばない
+  const checks = () => apis.claude.calls.filter((c) => c.method === 'GET').length;
+  const before = checks();
+  await admin('job', { id: jobId }, { apis });
+  assert.equal(checks(), before);
+  await t.db.query("UPDATE brain_jobs SET checked_at = now() - interval '1 minute'");
+
+  const job = (await admin('job', { id: jobId }, { apis })).body.job;
   assert.equal(job.status, 'done');
   assert.equal(job.manuscript.fields.appeal, '<div><p>✔ 月給24万円〜</p></div>');
   assert.deepEqual(job.manuscript.issues, []);
   assert.equal(job.manuscript.model, 'claude-opus-5-5');
-  assert.match(apis.claudeCalls[0].messages[0].content, /【事業所名】すまいる清須/);
   const [push] = apis.line.pushes();
   assert.equal(push.to, 'Uadmin');
   assert.match(push.messages[0].text, /^原稿ができました（すまいる清須・児童指導員）。/);
   assert.match(push.messages[0].text, /https:\/\/liff\.line\.me\/2013274470-Admin001/);
   assert.equal((await getKarte(t.db))[0].facilities[0].jobs[0].latest_manuscript_id, job.manuscript.id);
   assert.equal((await admin('manuscript', { id: job.manuscript.id })).body.manuscript.fields.title, '訴求文タイトルの本文');
+
+  // 受け取りは1回だけ（もう一度確かめても、二重に保存しない・知らせない）
+  await t.db.query("UPDATE brain_jobs SET checked_at = now() - interval '1 minute'");
+  await admin('job', { id: jobId }, { apis });
+  assert.equal((await t.db.query('SELECT count(*)::int AS n FROM manuscripts'))[0].n, 1);
+  assert.equal(apis.line.pushes().length, 1);
 });
 
-test('原稿をつくる：頭脳のキーがなければ始めない。失敗したら記録してLINEで知らせる', async () => {
+test('原稿をつくる：キーがなければ始めない。出せなければその場で伝え、頭脳でエラーなら記録してLINEで知らせる', async () => {
   const { j } = await seed();
   const noKey = await admin('generate', { jobPostingId: j.id }, { e: { ...env, ANTHROPIC_API_KEY: '' } });
   assert.equal(noKey.status, 503);
   assert.equal(noKey.body.message, ADMIN_TEXTS.noBrainKey);
 
-  const pending = [];
-  const apis = fakeApis({ claude: () => new Response(JSON.stringify({ error: { type: 'invalid_request_error', message: 'bad' } }), { status: 400 }) });
-  const res = await admin('generate', { jobPostingId: j.id }, { apis, pending });
-  assert.equal(await pending[0], 'failed');
-  const job = (await admin('job', { id: res.body.jobId })).body.job;
+  const rejected = await admin('generate', { jobPostingId: j.id }, { apis: fakeApis({ createStatus: 400 }) });
+  assert.equal(rejected.status, 502);
+  assert.match(rejected.body.message, /^原稿の依頼を出せませんでした（Claude APIのエラー: 400/);
+  const [failedJob] = await t.db.query("SELECT status FROM brain_jobs ORDER BY id DESC LIMIT 1");
+  assert.equal(failedJob.status, 'failed');
+
+  const apis = fakeApis({ answer: () => ({ type: 'errored', error: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } }) });
+  const res = await admin('generate', { jobPostingId: j.id }, { apis });
+  const job = (await admin('job', { id: res.body.jobId }, { apis })).body.job;
   assert.equal(job.status, 'failed');
-  assert.match(job.error, /400/);
+  assert.match(job.error, /overloaded_error/);
   assert.match(apis.line.pushes()[0].messages[0].text, /^原稿をつくれませんでした/);
+
+  const truncated = fakeApis({ answer: () => ({ type: 'succeeded', message: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '途中' }] } }) });
+  const res2 = await admin('generate', { jobPostingId: j.id }, { apis: truncated });
+  assert.match((await admin('job', { id: res2.body.jobId }, { apis: truncated })).body.job.error, /max_tokens/);
 });
 
-test('動いたまま10分たった仕事は「時間切れ」として見せる', async () => {
+test('動いたまま25時間たった仕事は「時間切れ」として見せる。古い方式で止まったままの仕事は失敗にする', async () => {
   const { j } = await seed();
-  const [row] = await t.db.query(`INSERT INTO brain_jobs (kind, job_posting_id, status, started_at) VALUES ('manuscript.generate', $1, 'running', now()) RETURNING id`, [j.id]);
+  const [row] = await t.db.query(`INSERT INTO brain_jobs (kind, job_posting_id, status, started_at, batch_id) VALUES ('manuscript.generate', $1, 'running', now(), 'msgbatch_x') RETURNING id`, [j.id]);
   assert.equal((await getBrainJob(t.db, row.id)).stale, false);
   assert.equal((await getBrainJob(t.db, row.id, { now: Date.now() + STALE_AFTER_MS + 1000 })).stale, true);
+  const [old] = await t.db.query(`INSERT INTO brain_jobs (kind, job_posting_id, status, started_at) VALUES ('manuscript.generate', $1, 'running', now() - interval '11 minutes') RETURNING id`, [j.id]);
+  await admin('job', { id: old.id });
+  assert.equal((await getBrainJob(t.db, old.id)).status, 'failed');
 });
 
 test('カルテのページ：LIFFのIDと12項目の名前を渡す。設定がなければ準備中', async () => {

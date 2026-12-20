@@ -179,10 +179,10 @@ test('代表者は担当者を招待でき、担当者は招待できない。�
   assert.equal(list.messages[0].text, '「A」の登録者\n代表者：山田 太郎\n担当者：佐藤 花子');
 });
 
-test('［契約・担当者］は、代表者には招待と一覧、担当者には一覧だけを出す', async () => {
+test('［契約・担当者］は、代表者には招待・一覧・カードの変更、担当者には一覧だけを出す', async () => {
   await contractWithOwner('A');
   const owner = await send(pb('Uowner', 'm=contract'));
-  assert.deepEqual(owner.messages[0].template.actions.map((a) => a.data), ['m=invite', 'm=members']);
+  assert.deepEqual(owner.messages[0].template.actions.map((a) => a.data), ['m=invite', 'm=members', 'm=card']);
   await register(await staffInviteToken(), 'Ustaff');
   const staff = await send(msg('Ustaff', '契約・担当者'));
   assert.deepEqual(staff.messages[0].template.actions.map((a) => a.data), ['m=members']);
