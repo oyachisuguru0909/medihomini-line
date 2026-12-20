@@ -164,7 +164,17 @@ test('改善案：決まりに合わない案（作った声・同じタイト�
   assert.equal((await send(pb('Ustaff', `m=apply&r=${id}&i=0`), { fetch })).messages[0].text, REVISION_TEXTS.expired);
 });
 
-test('［ジョブメドレー管理］：原稿がない・ほかの契約の求人・停止中の契約・1日の上限は断る', async () => {
+test('改善案：最大品質で切れたら、1段下げて1回だけつくり直して届ける', async () => {
+  const { j } = await seed();
+  const fetch = apis({ answer: (params) => (params.output_config.effort === 'max' ? { type: 'succeeded', message: { stop_reason: 'max_tokens', content: [] } } : succeeded(OPTIONS)) });
+  await send(pb('Ustaff', `m=why&j=${j.id}&f=duties&r=more`), { fetch });
+  assert.deepEqual(fetch.claude.created().map((r) => r.params.output_config.effort), ['max', 'xhigh']);
+  assert.equal(fetch.line.pushes().length, 0);
+  await send(msg('Ustaff', 'メニュー'), { fetch });
+  assert.match(fetch.line.pushes()[0].messages[0].text, /仕事内容の改善案が3つできました/);
+});
+
+test('［ジョブメドレー管理］：原稿がない・ほかの契約の求人・停止中の契約・1日と1か月の上限は断る', async () => {
   const { j } = await seed({ withManuscript: false });
   assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'))).messages[0].text, REVISION_TEXTS.noJobs);
 
@@ -179,6 +189,8 @@ test('［ジョブメドレー管理］：原稿がない・ほかの契約の�
   const fetch = apis({ endedAfterChecks: 99 });
   assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=title&r=more`), { e: limited, fetch })).messages[0].text, REVISION_TEXTS.started);
   assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=more`), { e: limited, fetch })).messages[0].text, REVISION_TEXTS.limit(1));
+  const monthly = { ...env, REVISION_DAILY_LIMIT: '9', REVISION_MONTHLY_LIMIT: '1' };
+  assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=more`), { e: monthly, fetch })).messages[0].text, REVISION_TEXTS.monthlyLimit(1));
 
   await t.db.query("UPDATE organizations SET status = 'paused'");
   assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'))).messages[0].text, REVISION_TEXTS.paused);

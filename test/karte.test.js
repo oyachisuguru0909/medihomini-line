@@ -182,9 +182,30 @@ test('原稿をつくる：キーがなければ始めない。出せなけれ�
   assert.match(job.error, /overloaded_error/);
   assert.match(apis.line.pushes()[0].messages[0].text, /^原稿をつくれませんでした/);
 
-  const truncated = fakeApis({ answer: () => ({ type: 'succeeded', message: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '途中' }] } }) });
+  // 最大品質で上限に届いて切れたら、1段下げて1回だけつくり直す。それでも切れたら失敗
+  const cut = { type: 'succeeded', message: { stop_reason: 'max_tokens', content: [{ type: 'text', text: '途中' }] } };
+  const truncated = fakeApis({ answer: () => cut });
   const res2 = await admin('generate', { jobPostingId: j.id }, { apis: truncated });
+  assert.equal((await admin('job', { id: res2.body.jobId }, { apis: truncated })).body.job.status, 'running');
+  assert.deepEqual(truncated.claude.created().map((r) => r.params.output_config.effort), ['max', 'xhigh']);
+  await t.db.query("UPDATE brain_jobs SET checked_at = now() - interval '1 minute'");
   assert.match((await admin('job', { id: res2.body.jobId }, { apis: truncated })).body.job.error, /max_tokens/);
+  assert.equal(truncated.claude.created().length, 2, 'つくり直しは1回だけ');
+
+  const noFallback = fakeApis({ answer: () => cut });
+  const res3 = await admin('generate', { jobPostingId: j.id }, { apis: noFallback, e: { ...env, BRAIN_CREATIVE_FALLBACK_EFFORT: '' } });
+  assert.match((await admin('job', { id: res3.body.jobId }, { apis: noFallback, e: { ...env, BRAIN_CREATIVE_FALLBACK_EFFORT: '' } })).body.job.error, /max_tokens/);
+});
+
+test('原稿をつくる：最大品質で切れても、1段下げたつくり直しでできたら、そのことを添えて知らせる', async () => {
+  const { j } = await seed();
+  const apis = fakeApis({ answer: (params) => (params.output_config.effort === 'max' ? { type: 'succeeded', message: { stop_reason: 'max_tokens', content: [] } } : succeeded(SAMPLE)) });
+  const res = await admin('generate', { jobPostingId: j.id }, { apis });
+  await admin('job', { id: res.body.jobId }, { apis });
+  await t.db.query("UPDATE brain_jobs SET checked_at = now() - interval '1 minute'");
+  const job = (await admin('job', { id: res.body.jobId }, { apis })).body.job;
+  assert.equal(job.status, 'done');
+  assert.match(apis.line.pushes()[0].messages[0].text, /1段下げた設定（xhigh）でつくり直しました/);
 });
 
 test('動いたまま25時間たった仕事は「時間切れ」として見せる。古い方式で止まったままの仕事は失敗にする', async () => {
