@@ -290,13 +290,21 @@
     } }, 'コピー');
   }
 
+  /** 使った量（Opus 5.5のバッチ料金＝入力2ドル・出力10ドル／100万トークン、1ドル155円で概算） */
+  function usageText(u) {
+    if (!u || !u.output_tokens) return '';
+    const input = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) * 0.1;
+    const yen = Math.round(((input * 2 + u.output_tokens * 10) / 1e6) * 155);
+    return `　使った量：出力${u.output_tokens.toLocaleString()}トークン（約${yen}円）`;
+  }
+
   function showManuscript(m, title) {
     const label = (key) => (C.fields.find((f) => f.key === key) || {}).label || key;
     const issues = m.issues || [];
     const confirmKeys = m.needs_confirmation || [];
     const box = h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, `原稿：${title}`), h('button', { type: 'button', onclick: () => $('result').replaceChildren() }, '閉じる')),
-      h('p', { class: 'muted' }, `つくった日時：${new Date(m.created_at).toLocaleString('ja-JP')}　モデル：${m.model || ''}`),
+      h('p', { class: 'muted' }, `つくった日時：${new Date(m.created_at).toLocaleString('ja-JP')}　モデル：${m.model || ''}${usageText(m.usage)}`),
       issues.length ? h('div', { class: 'bad' }, '直すところ：', h('ul', {}, issues.map((i) => h('li', {}, i.message)))) : null,
       confirmKeys.length ? h('div', { class: 'warn' }, `会員に確かめる項目（「（要確認）」が入っています）：${confirmKeys.map(label).join('、')}`) : null,
       C.fields.map((f) => {
