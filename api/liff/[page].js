@@ -12,8 +12,14 @@ export const LIFF_PAGES = {
   mypage: handleLiffMypage,
 };
 
-export function GET(request, env = process.env) {
+/** URLの最後の部分でページを選ぶ（テストからは env を渡して呼ぶ） */
+export function routeLiffPage(request, env) {
   const page = new URL(request.url).pathname.replace(/\/+$/, '').split('/').pop();
   const handler = LIFF_PAGES[page];
   return handler ? handler(request, env) : new Response('not found', { status: 404 });
+}
+
+// Vercelは2つ目の引数に別のもの（context）を渡すので、環境変数は必ず process.env から取る
+export function GET(request) {
+  return routeLiffPage(request, process.env);
 }
