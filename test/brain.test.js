@@ -49,7 +49,7 @@ const sse = (text, { stop = 'end_turn' } = {}) => {
 };
 
 test('モデルの設定：原稿はOpusの最大品質、書き分けはOpusのhigh、やりとりはSonnet。環境変数で切り替えられる', () => {
-  assert.deepEqual(taskConfig('creative'), { model: 'claude-opus-5-5', effort: 'max', maxTokens: 64000 });
+  assert.deepEqual(taskConfig('creative'), { model: 'claude-opus-5-5', effort: 'max', maxTokens: 128000 });
   assert.deepEqual(taskConfig('scoutWriting'), { model: 'claude-opus-5-5', effort: 'high', maxTokens: 16000 });
   assert.equal(taskConfig('chat').model, 'claude-sonnet-5-5');
   assert.deepEqual(taskConfig('creative', { BRAIN_CREATIVE_MODEL: 'claude-opus-6', BRAIN_CREATIVE_MAX_TOKENS: '80000' }), {
@@ -179,7 +179,7 @@ test('原稿をつくる：Opusの最大品質・ストリームで頼み、12�
   const body = api.calls[0].body;
   assert.equal(body.model, 'claude-opus-5-5');
   assert.deepEqual(body.output_config, { effort: 'max' });
-  assert.equal(body.max_tokens, 64000);
+  assert.equal(body.max_tokens, 128000);
   assert.equal(body.stream, true);
   assert.equal(body.system.length, 2);
   assert.match(body.messages[0].content, /【事業所名】すまいる清須/);
