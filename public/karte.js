@@ -38,6 +38,27 @@
     toastTimer = setTimeout(() => { t.hidden = true; }, 4000);
   }
 
+  /** 押しまちがいを防ぐ2回押しのボタン（ブラウザの確認ダイアログは使わない） */
+  function twoStep(label, confirmLabel, action, cls) {
+    let armed = false;
+    let timer = null;
+    const btn = h('button', { type: 'button', class: cls }, label);
+    btn.addEventListener('click', async () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = confirmLabel;
+        timer = setTimeout(() => { armed = false; btn.textContent = label; }, 5000);
+        return;
+      }
+      clearTimeout(timer);
+      armed = false;
+      btn.textContent = label;
+      btn.disabled = true;
+      try { await action(); } finally { btn.disabled = false; }
+    });
+    return btn;
+  }
+
   async function api(action, payload = {}) {
     const res = await fetch('/api/admin', {
       method: 'POST',
@@ -166,10 +187,9 @@
   function voicesSection(f) {
     const list = f.voices.map((v) => h('div', { class: 'item' },
       h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${v.initials}さん（${[v.age_band, v.job_type, v.years ? `勤続${v.years}` : null].filter(Boolean).join('／')}）`),
-        h('button', { type: 'button', onclick: async () => {
-          if (!confirm(`${v.initials}さんの声を消しますか？`)) return;
+        twoStep('消す', `${v.initials}さんの声を消す（もう一度押す）`, async () => {
           try { await api('deleteVoice', { id: v.id }); toast('消しました'); await load(); } catch (err) { toast(err.message, true); }
-        } }, '消す')),
+        })),
       (v.qa || []).map((x) => h('div', { class: 'muted' }, `── ${x.q}　${x.a}`)),
     ));
     const fields = [
@@ -200,7 +220,7 @@
       return h('div', { class: 'item' },
         h('div', { class: 'row' },
           h('strong', { class: 'grow' }, `${j.job_type}${j.employment_type ? `（${j.employment_type}）` : ''}`, h('span', { class: 'badge' }, statusLabel)),
-          h('button', { type: 'button', class: 'primary', disabled: !state.brainReady, onclick: () => generate(j, f) }, '原稿をつくる'),
+          state.brainReady ? twoStep('原稿をつくる', 'つくり始める（数分・もう一度押す）', () => generate(j, f), 'primary') : h('button', { type: 'button', class: 'primary', disabled: true }, '原稿をつくる'),
           j.latest_manuscript_id ? h('button', { type: 'button', onclick: () => openManuscript(j.latest_manuscript_id, `${f.name}・${j.job_type}`) }, '最新の原稿') : null,
         ),
         h('details', {}, h('summary', {}, '求人の情報を直す'), form(jobFields(), values, '保存', async (data) => {
@@ -224,7 +244,6 @@
   // ───── 原稿 ─────
   async function generate(job, facility) {
     const title = `${facility.name}・${job.job_type}`;
-    if (!confirm(`「${title}」の原稿をつくりますか？（数分かかります。できたらLINEでも知らせます）`)) return;
     let jobId;
     try {
       jobId = (await api('generate', { jobPostingId: job.id })).jobId;
