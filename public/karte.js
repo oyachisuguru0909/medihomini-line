@@ -430,9 +430,19 @@
     box.scrollIntoView({ behavior: 'smooth' });
   }
 
+  // パソコンのブラウザでは、LINEログインの期限（IDトークン）が切れたまま残ることがある。切れていたらログインし直す
+  function needsLogin() {
+    const exp = liff.isLoggedIn() ? (liff.getDecodedIDToken() || {}).exp : null;
+    if (exp && exp * 1000 > Date.now() + 60000) return false;
+    if (liff.isInClient()) return false;
+    if (liff.isLoggedIn()) liff.logout();
+    liff.login({ redirectUri: location.href });
+    return true;
+  }
+
   async function main() {
     await liff.init({ liffId: C.liffId });
-    if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+    if (needsLogin()) return;
     idToken = liff.getIDToken();
     $('status').textContent = '';
     await load();
