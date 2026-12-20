@@ -21,5 +21,11 @@
       "path": "/api/cron/brain",
       "schedule": "0 0 * * *"
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/line",
+      "destination": "/api/liff/line"
+    }
   ]
 }

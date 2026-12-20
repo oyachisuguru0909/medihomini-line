@@ -1,15 +1,18 @@
 // LINEの中で開くページ（LIFF）の入口を1つにまとめる（Vercel Hobbyは1回のデプロイで関数12個までのため）。
 // URLは変えない：/api/liff/register（登録）・/api/liff/signup（申し込み）・/api/liff/admin（カルテ）・/api/liff/mypage（会員ページ）
+// /api/liff/line（＝/line）は、LINE公式アカウントの友だち追加のページへ移すだけ
 import { handleLiffPage } from '../../lib/liff-page.js';
 import { handleLiffSignupPage } from '../../lib/liff-signup-page.js';
 import { handleLiffAdminPage } from '../../lib/liff-admin-page.js';
 import { handleLiffMypage } from '../../lib/liff-mypage.js';
+import { handleLineRedirect } from '../../lib/line-redirect.js';
 
 export const LIFF_PAGES = {
   register: handleLiffPage,
   signup: handleLiffSignupPage,
   admin: handleLiffAdminPage,
   mypage: handleLiffMypage,
+  line: handleLineRedirect,
 };
 
 /** URLの最後の部分でページを選ぶ（テストからは env を渡して呼ぶ） */
