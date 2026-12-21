@@ -25,7 +25,7 @@ export async function createTestDb() {
     db,
     reset: () =>
       pg.exec(
-        'TRUNCATE request_drafts, member_requests, job_metrics, weekly_reports, monthly_runs, card_links, revision_requests, brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
+        'TRUNCATE consult_messages, consult_sessions, request_drafts, member_requests, job_metrics, weekly_reports, monthly_runs, card_links, revision_requests, brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
       ),
   };
 }
@@ -65,6 +65,7 @@ export function fakeLine({ profiles = {}, failProfile = false, botInfo, failBotI
       }
     }
     if (u.pathname === '/v2/bot/richmenu/bulk/link') return new Response(null, { status: 202 });
+    if (u.pathname === '/v2/bot/chat/loading/start') return new Response(null, { status: 202 });
     if (u.pathname === '/v2/bot/message/reply' || u.pathname === '/v2/bot/message/push') return json({});
     if (u.pathname === '/oauth2/v2.1/verify') {
       // にせのIDトークンは「id-ユーザーID」。それ以外は本物でない扱い

@@ -292,7 +292,7 @@ test('［ジョブメドレー管理］：求人が2つ以上なら選ぶ。原�
   // ［相談する］に移ったら下書きを消す（相談の文を依頼に足さない）
   await send(pb('Uowner', `m=job&j=${j.id}`));
   assert.equal((await send(pb('Uowner', 'm=consult'))).messages[0].text, TEXTS.consult);
-  assert.equal((await send(msg('Uowner', '面接に来ない人が多いです'))).messages, null);
+  assert.equal(await draftOf('Uowner'), null);
   // ［やめる］
   await send(pb('Uowner', `m=job&j=${j.id}`));
   assert.equal((await send(pb('Uowner', 'm=drop'))).messages[0].text, REQUEST_TEXTS.dropped);
