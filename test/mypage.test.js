@@ -48,8 +48,16 @@ async function call(user, action, payload = {}, e = env) {
   return { status: res.status, body: await res.json() };
 }
 
-test('会員ページ：自分の契約・求人と原稿・改善案の依頼の状況を見られる', async () => {
-  const { manuscriptId } = await seed();
+test('会員ページ：自分の契約・求人と原稿・ご依頼と改善案の状況・今月の残りの回数を見られる', async () => {
+  const { org, j, manuscriptId } = await seed();
+  const [mr] = await t.db.query(
+    "INSERT INTO member_requests (organization_id, job_posting_id, requested_by, instruction, request_key, status) VALUES ($1, $2, 'Uowner', 'タイトルに未経験OKを入れて、スカウトは保育士に送ってほしい。研修のことも書いてほしい', 'k1', 'done'), ($1, $2, 'Uowner', NULL, 'k2', 'forwarded') RETURNING id",
+    [org.id, j.id],
+  );
+  await t.db.query(
+    "INSERT INTO revision_requests (organization_id, job_posting_id, field_key, reason, requested_by, status, member_request_id) VALUES ($1, $2, 'scout', 'request', 'Uowner', 'proposed', $3)",
+    [org.id, j.id, mr.id],
+  );
   const { status, body } = await call('Ustaff', 'home');
   assert.equal(status, 200);
   assert.equal(body.organization.name, '社会福祉法人テスト会');
@@ -57,7 +65,15 @@ test('会員ページ：自分の契約・求人と原稿・改善案の依頼�
   assert.ok(new Date(body.organization.minTermEnd) > new Date(body.organization.startedAt));
   assert.deepEqual(body.me, { role: 'staff', roleLabel: '担当者', name: '佐藤' });
   assert.deepEqual(body.jobs.map((j) => [j.label, j.statusLabel, j.manuscriptId]), [['すまいる清須・児童指導員（正職員）', '掲載中', manuscriptId]]);
-  assert.deepEqual(body.revisions.map((r) => [r.label, r.statusLabel]), [['すまいる清須・児童指導員／訴求文タイトル', '反映待ち']]);
+  assert.deepEqual(body.revisions.map((r) => [r.label, r.statusLabel]), [
+    ['すまいる清須・児童指導員／スカウトの作戦と送る相手', '案が届いています'],
+    ['すまいる清須・児童指導員／訴求文タイトル', '反映待ち'],
+  ]);
+  assert.deepEqual(body.requests.map((r) => [r.text, r.statusLabel]), [
+    ['おまかせで見直す', '担当が確認します（回数に数えません）'],
+    ['タイトルに未経験OKを入れて、スカウトは保育士に送ってほしい。研修のことも書いてほしい', '案をお送りしました'],
+  ]);
+  assert.deepEqual(body.revisionLimit, { used: 2, limit: 4 }, '依頼1回＋ボタンで選んでいたころの依頼1回。担当へ回した依頼は数えない');
 
   const m = await call('Ustaff', 'manuscript', { id: manuscriptId });
   assert.equal(m.body.manuscript.fields.title, '未経験から療育のプロへ');

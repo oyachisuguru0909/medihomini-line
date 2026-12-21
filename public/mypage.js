@@ -92,8 +92,19 @@
           : h('p', { class: 'muted' }, '毎月はじめに、先月の月報をLINEでお送りします。'),
       ),
       h('div', { class: 'card' },
-        h('h2', {}, '改善案の依頼'),
-        d.revisionLimit ? h('p', { class: 'muted' }, `今月の見直しの依頼：あと${Math.max(0, d.revisionLimit.limit - d.revisionLimit.used)}回（毎月${d.revisionLimit.limit}回まで）`) : null,
+        h('h2', {}, '見直しの依頼と改善案'),
+        d.revisionLimit ? h('p', {}, h('b', {}, `今月の見直し：あと${Math.max(0, d.revisionLimit.limit - d.revisionLimit.used)}回`), `（毎月${d.revisionLimit.limit}回まで）`) : null,
+        h('p', { class: 'muted' }, '直したいことは、1回の依頼にまとめるのがおすすめです。1つの求人の原稿・スカウトで推すこと・スカウトを送る相手を、まとめて1回として受け付けます。毎週・毎月の改善案を選んで反映したときも、1回と数えます。'),
+        (d.requests || []).length
+          ? h('div', {},
+              h('h3', {}, 'ご依頼'),
+              d.requests.map((r) => h('div', { class: 'item' },
+                h('div', { class: 'row' }, h('span', { class: 'grow' }, r.label), h('span', { class: 'badge' }, r.statusLabel)),
+                h('div', { class: 'muted' }, `${date(r.createdAt)}　${r.text}`),
+              )),
+              h('h3', {}, '改善案'),
+            )
+          : null,
         d.revisions.length
           ? d.revisions.map((r) => h('div', { class: 'item' },
               h('div', { class: 'row' }, h('span', { class: 'grow' }, r.label), h('span', { class: 'badge' }, r.statusLabel)),

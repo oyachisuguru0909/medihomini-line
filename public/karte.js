@@ -100,6 +100,7 @@
     { k: 'benefits', label: '福利厚生', type: 'textarea' },
     { k: 'training', label: '教育体制・研修', type: 'textarea' },
     { k: 'targetPersona', label: 'ターゲット人材', type: 'textarea' },
+    { k: 'scoutPlan', label: 'スカウトの作戦と送る相手の条件（打ち合わせで決めたもの。会員の依頼で変えると、ここに入ります）', type: 'textarea' },
     { k: 'notes', label: 'メモ', type: 'textarea' },
     { k: 'status', label: '状態', type: 'select', options: STATUS },
     { k: 'lastEditedAt', label: '媒体で原稿を最後に直した日（新着表示の判断に使う。新着のための1文字の変更は入れない）', type: 'date' },
@@ -324,7 +325,7 @@
 
   function jobsSection(f, org) {
     const items = f.jobs.map((j) => {
-      const values = { jobType: j.job_type, employmentType: j.employment_type, salary: j.salary, workHours: j.work_hours, holidays: j.holidays, duties: j.duties, requirements: j.requirements, welcomed: j.welcomed, benefits: j.benefits, training: j.training, targetPersona: j.target_persona, notes: j.notes, status: j.status, lastEditedAt: j.last_edited_at };
+      const values = { jobType: j.job_type, employmentType: j.employment_type, salary: j.salary, workHours: j.work_hours, holidays: j.holidays, duties: j.duties, requirements: j.requirements, welcomed: j.welcomed, benefits: j.benefits, training: j.training, targetPersona: j.target_persona, notes: j.notes, status: j.status, lastEditedAt: j.last_edited_at, scoutPlan: j.scout_plan };
       const statusLabel = (STATUS.find(([v]) => v === j.status) || [, j.status])[1];
       return h('div', { class: 'item' },
         h('div', { class: 'row' },

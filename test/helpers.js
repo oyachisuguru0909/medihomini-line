@@ -25,7 +25,7 @@ export async function createTestDb() {
     db,
     reset: () =>
       pg.exec(
-        'TRUNCATE job_metrics, weekly_reports, monthly_runs, card_links, revision_requests, brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
+        'TRUNCATE request_drafts, member_requests, job_metrics, weekly_reports, monthly_runs, card_links, revision_requests, brain_jobs, manuscripts, staff_voices, job_postings, invites, line_users, facilities, organizations, settings RESTART IDENTITY CASCADE',
       ),
   };
 }

@@ -1,4 +1,4 @@
-// 会員の［ジョブメドレー管理］（原稿の見直し）・カードの変更・支払いのお知らせ・定期実行を、入口から通しで確かめる。
+// 会員の［ジョブメドレー管理］（見直しの依頼：文でまとめて／おまかせ → 項目ごとの案 → 選んで反映）・カードの変更・支払いのお知らせ・定期実行を、入口から通しで確かめる。
 // データベースはPGlite、LINE・Claude（バッチ）・Stripeはにせもの。
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,8 +7,10 @@ import { handleWebhook } from '../lib/webhook.js';
 import { handleCard, CARD_TEXTS } from '../lib/card.js';
 import { handleStripeWebhook } from '../lib/stripe-webhook.js';
 import { handleBrainCron } from '../lib/cron.js';
-import { REVISION_TEXTS, keepValidOptions } from '../lib/revisions.js';
-import { FIELDS } from '../lib/brain/manuscript.js';
+import { REVISION_TEXTS, keepValidOptions, memberRevisionsUsed } from '../lib/revisions.js';
+import { REQUEST_TEXTS } from '../lib/requests.js';
+import { TEXTS } from '../lib/handler.js';
+import { FIELDS, AUTO_INSTRUCTION } from '../lib/brain/manuscript.js';
 import { createOrganization } from '../lib/store.js';
 import { saveFacility, saveJobPosting } from '../lib/karte.js';
 import { createTestDb, fakeLine, fakeBatches, succeeded, routeFetch } from './helpers.js';
@@ -74,126 +76,236 @@ async function send(event, { e = env, fetch = apis() } = {}) {
 
 const quickData = (m) => m.quickReply.items.map((i) => i.action.data);
 
-test('［ジョブメドレー管理］→ 求人 → 項目 → 理由：ボタンだけで進み、改善案はバッチに出して「つくっています」と返す', async () => {
-  const { j } = await seed();
+
+const LABEL = 'すまいる清須・児童指導員（正職員）';
+const REQUEST_ANSWER = `【会員へのひとこと】
+未経験の方に届くよう、タイトルと仕事内容を見直しました。スカウトは保育士の資格がある方に絞ります。
+
+【項目：訴求文タイトル】
+【案1】
+未経験OK｜先輩とペアで始める児童指導員
+
+【案2】
+未経験から療育の仕事へ。研修つきで安心
+
+【案3】
+子どもの「できた」を一緒に喜べる仕事です
+
+【項目：仕事内容】
+【案1】
+放課後の子どもたちの活動を支えます
+
+【案2】
+運動療育を中心に、子どもの成長を支えます
+
+【案3】
+送迎と療育の補助から始められます
+
+【スカウト】
+推すこと：
+・未経験OK・研修つき
+送る相手：
+・保育士の資格がある人
+
+【担当への連絡】
+・時給を1,300円に上げたい`;
+
+const draftOf = async (userId) => (await t.db.query('SELECT body FROM request_drafts WHERE line_user_id = $1', [userId]))[0]?.body ?? null;
+
+test('［ジョブメドレー管理］：求人が1つならすぐ「まとめて送ってください」。何通かに分けた文を［この内容で頼む］で1回の依頼にして、バッチに出す', async () => {
+  const { org, j } = await seed();
   const fetch = apis({ endedAfterChecks: 99 });
   const start = await send(msg('Ustaff', 'ジョブメドレー管理'), { fetch });
-  assert.equal(start.messages[0].text, `${REVISION_TEXTS.chooseJob}${REVISION_TEXTS.remaining(4)}`, '今月の残りの回数を見せる（毎月4回まで）');
-  assert.deepEqual(quickData(start.messages[0]), [`m=job&j=${j.id}`]);
-  assert.equal(start.messages[0].quickReply.items[0].action.label, 'すまいる清須・児童指導員（正職員）', '20文字までならそのまま');
+  assert.equal(start.messages[0].text, REQUEST_TEXTS.ask(LABEL, 4), '求人が1つなら選ぶのを飛ばし、残りの回数とまとめ方を伝える');
+  assert.deepEqual(quickData(start.messages[0]), [`m=auto&j=${j.id}`, 'm=drop']);
 
-  const fields = await send(pb('Ustaff', `m=job&j=${j.id}`), { fetch });
-  assert.deepEqual(quickData(fields.messages[0]), ['title', 'appeal', 'duties', 'training', 'benefits', 'welcome'].map((f) => `m=fix&j=${j.id}&f=${f}`));
-  const reasons = await send(pb('Ustaff', `m=fix&j=${j.id}&f=duties`), { fetch });
-  assert.match(reasons.messages[0].text, /仕事内容ですね/);
-  assert.equal(reasons.messages[0].quickReply.items.length, 4);
+  const first = await send(msg('Ustaff', 'タイトルに未経験OKを入れたい'), { fetch });
+  assert.equal(first.messages[0].text, REQUEST_TEXTS.received(4));
+  assert.deepEqual(quickData(first.messages[0]), ['m=send', 'm=drop']);
+  await send(msg('Ustaff', '①スカウトは保育士の資格がある人に'), { fetch });
+  assert.equal(await draftOf('Ustaff'), 'タイトルに未経験OKを入れたい\n①スカウトは保育士の資格がある人に', '分けて送った文を1つにためる（文字はそのまま）');
+  assert.equal((await send(msg('Ustaff', 'メニュー'), { fetch })).messages[0].template.text, '下から選んでください。', 'メニューの言葉は依頼に足さない');
 
-  const why = await send(pb('Ustaff', `m=why&j=${j.id}&f=duties&r=more`), { fetch });
-  assert.equal(why.messages[0].text, `${REVISION_TEXTS.started}${REVISION_TEXTS.remaining(3)}`);
+  // メニューに移ったので下書きは消えている。もう一度
+  await send(msg('Ustaff', 'ジョブメドレー管理'), { fetch });
+  await send(msg('Ustaff', 'タイトルに未経験OKを入れたい\nスカウトは保育士の資格がある人に'), { fetch });
+  const sent = await send(pb('Ustaff', 'm=send'), { fetch });
+  assert.equal(sent.messages[0].text, REQUEST_TEXTS.started(3));
+  assert.equal(await draftOf('Ustaff'), null);
   const [req] = fetch.claude.created();
-  assert.match(req.custom_id, /^rev-\d+$/);
+  assert.match(req.custom_id, /^req-\d+$/);
   assert.deepEqual(req.params.output_config, { effort: 'max' });
-  assert.match(req.params.messages[0].content, /「仕事内容」だけについて/);
-  assert.match(req.params.messages[0].content, /【直したい理由】応募を増やしたい/);
+  const prompt = req.params.messages[0].content;
+  assert.match(prompt, /【会員の依頼】\nタイトルに未経験OKを入れたい\nスカウトは保育士の資格がある人に\n/);
+  assert.match(prompt, /【いまのスカウトの作戦と送る相手】\nまだ登録がありません/);
+  assert.match(prompt, /【項目：訴求文タイトル】\n【案1】/);
+  assert.doesNotMatch(prompt, /新規作成してください/, '原稿を新しくつくる指示は入れない');
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 1);
 
-  // 同じ項目を案づくりの最中にもう一度頼むと、二重にはつくらない
-  const again = await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=season`), { fetch });
-  assert.equal(again.messages[0].text, REVISION_TEXTS.busy);
+  // 同じ求人の案をつくっている最中は、二重に受け付けない（下書きは残す）
+  await send(msg('Uowner', 'ジョブメドレー管理'), { fetch });
+  await send(msg('Uowner', '仕事内容も'), { fetch });
+  assert.equal((await send(pb('Uowner', 'm=send'), { fetch })).messages[0].text, REQUEST_TEXTS.busy);
+  assert.equal(await draftOf('Uowner'), '仕事内容も');
   assert.equal(fetch.claude.created().length, 1);
 });
 
-test('改善案ができたら（LINEの受信のついでに確かめて）依頼した人にカルーセルで送る → 選ぶ → 確認 → 反映待ち → 運営が［反映しました］', async () => {
-  const { j } = await seed();
-  const fetch = apis();
-  await send(pb('Ustaff', `m=why&j=${j.id}&f=title&r=more`), { fetch });
+test('ご依頼の案ができたら、項目ごとのカルーセルとスカウトの案を送り、担当への連絡は運営へ → 項目ごとに選んで反映（スカウトはカルテに入る）', async () => {
+  const { org, j } = await seed();
+  const fetch = apis({ answer: () => succeeded(REQUEST_ANSWER) });
+  await send(msg('Ustaff', 'ジョブメドレー管理'), { fetch });
+  await send(msg('Ustaff', 'タイトルと仕事内容を未経験向けに。スカウトは保育士に。時給は1,300円に上げました'), { fetch });
+  await send(pb('Ustaff', 'm=send'), { fetch });
   // 依頼の返事のついでに確かめ、終わっていたので案が届く
-  const pushes = fetch.line.pushes();
-  assert.equal(pushes.length, 1);
-  assert.equal(pushes[0].to, 'Ustaff');
-  assert.match(pushes[0].messages[0].text, /訴求文タイトルの改善案が3つできました/);
-  const carousel = pushes[0].messages[1].contents.contents;
-  assert.equal(carousel.length, 3);
-  assert.equal(carousel[0].body.contents[0].text, '未経験から療育のプロへ。先輩とペアで始められます');
-  const [{ id: revId }] = await t.db.query('SELECT id FROM revision_requests');
-  assert.equal(carousel[1].footer.contents[0].action.data, `m=pick&r=${revId}&i=1`);
+  const admin = fetch.line.pushes().find((p) => p.to === 'Uadmin');
+  assert.match(admin.messages[0].text, /^【担当への連絡】ご依頼#\d+\n社会福祉法人テスト会／すまいる清須・児童指導員（正職員）\n依頼：佐藤さん\n・時給を1,300円に上げたい\n\n会員の依頼の文：\nタイトルと仕事内容を未経験向けに。/);
+  const mine = fetch.line.pushes().filter((p) => p.to === 'Ustaff');
+  assert.equal(mine.length, 1);
+  const [head, title, duties, scout] = mine[0].messages;
+  assert.equal(head.text, [REQUEST_TEXTS.ready(LABEL), '未経験の方に届くよう、タイトルと仕事内容を見直しました。スカウトは保育士の資格がある方に絞ります。', REQUEST_TEXTS.pickHint, REQUEST_TEXTS.scoutHint, REQUEST_TEXTS.forwarded('・時給を1,300円に上げたい')].join('\n\n'));
+  assert.equal(title.contents.contents.length, 3);
+  assert.equal(title.contents.contents[0].header.contents[0].text, '訴求文タイトル｜案1', '項目の名前を見出しに入れる');
+  assert.equal(duties.contents.contents[2].body.contents[0].text, '送迎と療育の補助から始められます');
+  assert.equal(scout.contents.contents.length, 1);
+  assert.equal(scout.contents.contents[0].header.contents[0].text, 'スカウトの作戦と送る相手');
+  assert.equal(scout.contents.contents[0].footer.contents[0].action.label, 'この内容にする');
+  const rows = await t.db.query('SELECT id, field_key, reason, status, member_request_id FROM revision_requests ORDER BY id');
+  assert.deepEqual(rows.map((r) => [r.field_key, r.reason, r.status]), [['title', 'request', 'proposed'], ['duties', 'request', 'proposed'], ['scout', 'request', 'proposed']]);
+  const [mr] = await t.db.query('SELECT status, usage FROM member_requests');
+  assert.equal(mr.status, 'done');
+  assert.ok(mr.usage);
 
-  const pick = await send(pb('Uowner', `m=pick&r=${revId}&i=1`), { fetch });
-  assert.match(pick.messages[0].template.text, /^案2で「すまいる清須・児童指導員（正職員）」の訴求文タイトルを反映します/);
-  assert.deepEqual(pick.messages[0].template.actions.map((a) => a.data), [`m=apply&r=${revId}&i=1`, `m=cancel&r=${revId}`]);
-
-  const apply = await send(pb('Uowner', `m=apply&r=${revId}&i=1`), { fetch });
-  assert.equal(apply.messages[0].text, REVISION_TEXTS.accepted);
-  const notice = fetch.line.pushes().find((p) => p.to === 'Uadmin');
-  assert.match(notice.messages[0].text, /^【反映のお願い】依頼#\d+\n社会福祉法人テスト会／すまいる清須・児童指導員（正職員）\n項目：訴求文タイトル/);
-  assert.equal(notice.messages[1].text, '子どもの「できた」を一緒に喜べる仕事です');
-  assert.equal(notice.messages[2].template.actions[0].data, `m=applied&r=${revId}`);
-
-  // 2回目の［反映する］（ほかの担当者でも）は受け付け済み
-  const twice = await send(pb('Ustaff', `m=apply&r=${revId}&i=0`), { fetch });
-  assert.equal(twice.messages[0].text, REVISION_TEXTS.alreadyAccepted);
-
-  // 会員は［反映しました］を押せない
-  assert.equal((await send(pb('Uowner', `m=applied&r=${revId}`), { fetch })).messages, null);
-  assert.equal((await t.db.query('SELECT status FROM revision_requests'))[0].status, 'queued');
-
-  const applied = await send(pb('Uadmin', `m=applied&r=${revId}`), { fetch });
-  assert.equal(applied.messages[0].text, REVISION_TEXTS.adminApplied(revId));
-  const done = fetch.line.pushes().filter((p) => p.messages[0].text === REVISION_TEXTS.applied('すまいる清須・児童指導員（正職員）', '訴求文タイトル'));
+  // 訴求文タイトル：案2を選ぶ → 確認（依頼の案は、選んでも回数を使わない）→ 反映待ち → 運営が［反映しました］
+  const titleId = rows[0].id;
+  const pick = await send(pb('Uowner', `m=pick&r=${titleId}&i=1`), { fetch });
+  assert.equal(pick.messages[0].template.text, REVISION_TEXTS.confirm(2, LABEL, '訴求文タイトル'));
+  assert.equal((await send(pb('Uowner', `m=apply&r=${titleId}&i=1`), { fetch })).messages[0].text, REVISION_TEXTS.accepted);
+  const notice = fetch.line.pushes().filter((p) => p.to === 'Uadmin').at(-1);
+  assert.match(notice.messages[0].text, /^【反映のお願い】依頼#\d+\n社会福祉法人テスト会／すまいる清須・児童指導員（正職員）\n項目：訴求文タイトル（理由：ご依頼）\n依頼：山田さん\n/);
+  assert.equal(notice.messages[1].text, '未経験から療育の仕事へ。研修つきで安心');
+  assert.equal((await send(pb('Ustaff', `m=apply&r=${titleId}&i=0`), { fetch })).messages[0].text, REVISION_TEXTS.alreadyAccepted, '2回目は受け付け済み');
+  assert.equal((await send(pb('Uowner', `m=applied&r=${titleId}`), { fetch })).messages, null, '会員は［反映しました］を押せない');
+  assert.equal((await send(pb('Uadmin', `m=applied&r=${titleId}`), { fetch })).messages[0].text, REVISION_TEXTS.adminApplied(titleId));
+  const done = fetch.line.pushes().filter((p) => p.messages[0].text === REVISION_TEXTS.applied(LABEL, '訴求文タイトル'));
   assert.deepEqual(done.map((p) => p.to).sort(), ['Uowner', 'Ustaff']);
   const [latest] = await t.db.query('SELECT fields, model FROM manuscripts ORDER BY id DESC LIMIT 1');
-  assert.equal(latest.fields.title, '子どもの「できた」を一緒に喜べる仕事です');
+  assert.equal(latest.fields.title, '未経験から療育の仕事へ。研修つきで安心');
   assert.equal(latest.fields.duties, '仕事内容の本文', 'ほかの項目はそのまま');
-  assert.equal(latest.model, `改善案#${revId}`);
-  assert.equal((await send(pb('Uadmin', `m=applied&r=${revId}`), { fetch })).messages[0].text, REVISION_TEXTS.adminAlready(revId));
+  assert.equal(latest.model, `改善案#${titleId}`);
+
+  // スカウト：確認 → 運営に「変更のお願い」→［反映しました］でカルテのスカウトの欄に入る（原稿は変えない）
+  const scoutId = rows[2].id;
+  assert.equal((await send(pb('Ustaff', `m=pick&r=${scoutId}&i=0`), { fetch })).messages[0].template.text, REVISION_TEXTS.confirmScout(LABEL));
+  assert.equal((await send(pb('Ustaff', `m=apply&r=${scoutId}&i=0`), { fetch })).messages[0].text, REVISION_TEXTS.acceptedScout);
+  const scoutNotice = fetch.line.pushes().filter((p) => p.to === 'Uadmin').at(-1);
+  assert.match(scoutNotice.messages[0].text, /^【変更のお願い】依頼#\d+\n.+\n項目：スカウトの作戦と送る相手\n依頼：佐藤さん\n/);
+  const manuscripts = (await t.db.query('SELECT count(*)::int AS n FROM manuscripts'))[0].n;
+  await send(pb('Uadmin', `m=applied&r=${scoutId}`), { fetch });
+  assert.equal(fetch.line.pushes().at(-1).messages[0].text, REVISION_TEXTS.appliedScout(LABEL));
+  const [job] = await t.db.query('SELECT scout_plan FROM job_postings WHERE id = $1', [j.id]);
+  assert.equal(job.scout_plan, '推すこと：\n・未経験OK・研修つき\n送る相手：\n・保育士の資格がある人');
+  assert.equal((await t.db.query('SELECT count(*)::int AS n FROM manuscripts'))[0].n, manuscripts, 'スカウトでは原稿をつくらない');
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 1, '1回の依頼で、いくつ反映しても1回');
 });
 
-test('改善案：決まりに合わない案（作った声・同じタイトル）は落とし、全部だめなら失敗を知らせる。［やめる］もできる', async () => {
+test('依頼：決まりに合わない案は落とす。案がなく担当への連絡だけなら回数に数えず運営へ。何も読み取れなければ失敗（数えない）。［やめる］もできる', async () => {
   assert.deepEqual(keepValidOptions(['<div>M.Tさんの声</div>', '<div><p>✔ 月給</p></div>', 'ただの文'], MANUSCRIPT, 'appeal', { staffVoices: [] }), ['<div><p>✔ 月給</p></div>']);
   assert.deepEqual(keepValidOptions(['同じ', '別'], MANUSCRIPT, 'title', { otherTitles: ['同じ'] }), ['別']);
 
-  const { j } = await seed();
-  const bad = apis({ answer: () => succeeded('【案1】\nM.Tさん（30代）の声\n\n【案2】\nスタッフの声：楽しいです') });
-  await send(pb('Ustaff', `m=why&j=${j.id}&f=appeal&r=readable`), { fetch: bad });
-  assert.equal(bad.line.pushes()[0].messages[0].text, REVISION_TEXTS.failed);
-  const notice = bad.line.pushes().find((p) => p.to === 'Uadmin');
-  assert.match(notice.messages[0].text, /^【お知らせ】改善案をつくれませんでした（依頼#\d+・社会福祉法人テスト会）\n理由：決まりに合う案ができませんでした/);
-  assert.equal((await t.db.query('SELECT status FROM revision_requests'))[0].status, 'failed');
+  const { org } = await seed();
+  const ask = async (fetch, words) => {
+    await send(msg('Ustaff', 'ジョブメドレー管理'), { fetch });
+    await send(msg('Ustaff', words), { fetch });
+    return send(pb('Ustaff', 'm=send'), { fetch });
+  };
+  const forward = apis({ answer: () => succeeded('【会員へのひとこと】\n掲載の停止は担当が行います。\n\n【スカウト】\nなし\n\n【担当への連絡】\n・保育士の求人の掲載を止めたい') });
+  await ask(forward, '保育士の求人の掲載を止めてください');
+  assert.equal(forward.line.pushes().find((p) => p.to === 'Ustaff').messages[0].text, `${REQUEST_TEXTS.forwardedOnly(LABEL)}\n\n掲載の停止は担当が行います。`);
+  assert.match(forward.line.pushes().find((p) => p.to === 'Uadmin').messages[0].text, /・保育士の求人の掲載を止めたい/);
+  assert.equal((await t.db.query('SELECT status FROM member_requests'))[0].status, 'forwarded');
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 0, '担当へ回しただけの依頼は数えない');
 
-  const fetch = apis();
-  await send(pb('Ustaff', `m=why&j=${j.id}&f=duties&r=season`), { fetch });
-  const [{ id }] = await t.db.query("SELECT id FROM revision_requests WHERE status = 'proposed'");
+  const bad = apis({ answer: () => succeeded('【項目：訴求文】\n【案1】\n<div>M.Tさん（30代）の声</div>\n\n【案2】\nスタッフの声：楽しいです') });
+  await ask(bad, '訴求文にスタッフの声を入れて');
+  assert.equal(bad.line.pushes().find((p) => p.to === 'Ustaff').messages[0].text, REQUEST_TEXTS.failed);
+  assert.match(bad.line.pushes().find((p) => p.to === 'Uadmin').messages[0].text, /^【お知らせ】会員のご依頼の案をつくれませんでした（ご依頼#\d+・社会福祉法人テスト会）\n理由：決まりに合う案ができませんでした/);
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 0, 'つくれなかった依頼は数えない');
+
+  const fetch = apis({ answer: () => succeeded(REQUEST_ANSWER) });
+  await ask(fetch, '未経験向けに');
+  const [{ id }] = await t.db.query("SELECT id FROM revision_requests WHERE status = 'proposed' AND field_key = 'duties'");
   assert.equal((await send(pb('Ustaff', `m=cancel&r=${id}`), { fetch })).messages[0].text, REVISION_TEXTS.canceled);
   assert.equal((await send(pb('Ustaff', `m=apply&r=${id}&i=0`), { fetch })).messages[0].text, REVISION_TEXTS.expired);
 });
 
-test('改善案：最大品質で切れたら、1段下げて1回だけつくり直して届ける', async () => {
-  const { j } = await seed();
-  const fetch = apis({ answer: (params) => (params.output_config.effort === 'max' ? { type: 'succeeded', message: { stop_reason: 'max_tokens', content: [] } } : succeeded(OPTIONS)) });
-  await send(pb('Ustaff', `m=why&j=${j.id}&f=duties&r=more`), { fetch });
-  assert.deepEqual(fetch.claude.created().map((r) => r.params.output_config.effort), ['max', 'xhigh']);
-  assert.equal(fetch.line.pushes().length, 0);
+test('おまかせ：文字を打たずに頼める（最大品質で切れたら1段下げて1回だけつくり直す）。7日以内の同じおまかせは前の案を見せて回数を使わず、［新しく頼む］で新しくつくる', async () => {
+  const { org, j } = await seed();
+  const fetch = apis({
+    answer: (params) =>
+      params.output_config.effort === 'max'
+        ? { type: 'succeeded', message: { stop_reason: 'max_tokens', content: [] } }
+        : succeeded('【項目：訴求文タイトル】\n【案1】\nA案\n\n【案2】\nB案\n\n【案3】\nC案'),
+  });
+  await send(msg('Ustaff', 'ジョブメドレー管理'), { fetch });
+  assert.equal((await send(pb('Ustaff', `m=auto&j=${j.id}`), { fetch })).messages[0].text, REQUEST_TEXTS.started(3));
+  assert.match(fetch.claude.created()[0].params.messages[0].content, new RegExp(`【会員の依頼】\\n${AUTO_INSTRUCTION.replace(/[()（）]/g, '.')}`));
+  assert.equal(fetch.line.pushes().length, 0, '切れたので、つくり直しに出した');
   await send(msg('Ustaff', 'メニュー'), { fetch });
-  assert.match(fetch.line.pushes()[0].messages[0].text, /仕事内容の改善案が3つできました/);
+  assert.deepEqual(fetch.claude.created().map((r) => r.params.output_config.effort), ['max', 'xhigh']);
+  const ready = fetch.line.pushes().find((p) => p.to === 'Ustaff');
+  assert.equal(ready.messages[0].text, `${REQUEST_TEXTS.ready(LABEL)}\n\n${REQUEST_TEXTS.pickHint}`);
+
+  const reuse = await send(pb('Ustaff', `m=auto&j=${j.id}`), { fetch });
+  assert.equal(reuse.messages[0].text, REQUEST_TEXTS.reuse);
+  assert.equal(reuse.messages[1].contents.contents[0].body.contents[0].text, 'A案');
+  assert.equal(reuse.messages[2].template.text, REQUEST_TEXTS.reuseNew(3));
+  assert.equal(reuse.messages[2].template.actions[0].data, `m=auto&j=${j.id}&n=1`);
+  assert.equal(fetch.claude.created().length, 2, '頭脳には頼まない');
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 1);
+  assert.equal((await send(pb('Ustaff', `m=auto&j=${j.id}&n=1`), { fetch })).messages[0].text, REQUEST_TEXTS.started(2));
 });
 
-test('［ジョブメドレー管理］：原稿がない・ほかの契約の求人・停止中の契約・1日と1か月の上限は断る', async () => {
-  const { j } = await seed({ withManuscript: false });
-  assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'))).messages[0].text, REVISION_TEXTS.noJobs);
+test('［ジョブメドレー管理］：求人が2つ以上なら選ぶ。原稿がない・ほかの契約の求人・1日と1か月の上限・停止中は断る。下書きは60分で切れ、ほかのメニューに移ると消える', async () => {
+  const { org, f, j } = await seed({ withManuscript: false });
+  assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'))).messages[0].text, REQUEST_TEXTS.noJobs);
 
   // ほかの契約の会員からは見えない
   const other = await createOrganization(t.db, '別の法人');
   await t.db.query("INSERT INTO line_users (line_user_id, organization_id, role) VALUES ('Uother', $1, 'owner')", [other.id]);
-  await t.db.query("INSERT INTO manuscripts (job_posting_id, fields) VALUES ($1, '{}'::jsonb)", [j.id]);
+  await t.db.query("INSERT INTO manuscripts (job_posting_id, fields) VALUES ($1, $2::jsonb)", [j.id, JSON.stringify(MANUSCRIPT)]);
   assert.equal((await send(pb('Uother', `m=job&j=${j.id}`))).messages[0].text, REVISION_TEXTS.notFound);
-  assert.equal((await send(pb('Uother', `m=why&j=${j.id}&f=title&r=more`))).messages[0].text, REVISION_TEXTS.notFound);
+  assert.equal((await send(pb('Uother', `m=auto&j=${j.id}`))).messages[0].text, REVISION_TEXTS.notFound);
+
+  // 求人が2つ以上なら、まとめ方を伝えてから選んでもらう
+  const j2 = await saveJobPosting(t.db, { facilityId: f.id, jobType: '保育士', employmentType: 'パート・アルバイト', status: 'active' });
+  await t.db.query("INSERT INTO manuscripts (job_posting_id, fields) VALUES ($1, $2::jsonb)", [j2.id, JSON.stringify(MANUSCRIPT)]);
+  const start = await send(msg('Uowner', 'ジョブメドレー管理'));
+  assert.equal(start.messages[0].text, REQUEST_TEXTS.intro(4));
+  assert.deepEqual(quickData(start.messages[0]), [`m=job&j=${j.id}`, `m=job&j=${j2.id}`]);
+  assert.equal((await send(pb('Uowner', `m=job&j=${j2.id}`))).messages[0].text, REQUEST_TEXTS.ask('すまいる清須・保育士（パート・アルバイト）', 4));
+
+  // 下書き：60分たったら切れる（1日以内なら知らせる）。切れたあとの文は、ふつうのメッセージ
+  await t.db.query("UPDATE request_drafts SET updated_at = now() - interval '61 minutes'");
+  assert.equal((await send(msg('Uowner', '仕事内容を直したい'))).messages[0].text, REQUEST_TEXTS.expired);
+  assert.equal((await send(msg('Uowner', 'よろしくお願いします'))).messages, null);
+  assert.equal((await send(pb('Uowner', 'm=send'))).messages[0].text, REQUEST_TEXTS.expired);
+  // ［相談する］に移ったら下書きを消す（相談の文を依頼に足さない）
+  await send(pb('Uowner', `m=job&j=${j.id}`));
+  assert.equal((await send(pb('Uowner', 'm=consult'))).messages[0].text, TEXTS.consult);
+  assert.equal((await send(msg('Uowner', '面接に来ない人が多いです'))).messages, null);
+  // ［やめる］
+  await send(pb('Uowner', `m=job&j=${j.id}`));
+  assert.equal((await send(pb('Uowner', 'm=drop'))).messages[0].text, REQUEST_TEXTS.dropped);
+  assert.equal(await draftOf('Uowner'), null);
 
   const limited = { ...env, REVISION_DAILY_LIMIT: '1' };
   const fetch = apis({ endedAfterChecks: 99 });
-  assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=title&r=more`), { e: limited, fetch })).messages[0].text, `${REVISION_TEXTS.started}${REVISION_TEXTS.remaining(3)}`);
-  assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=more`), { e: limited, fetch })).messages[0].text, REVISION_TEXTS.limit(1));
+  assert.equal((await send(pb('Uowner', `m=auto&j=${j.id}`), { e: limited, fetch })).messages[0].text, REQUEST_TEXTS.started(3));
+  assert.equal((await send(pb('Uowner', `m=auto&j=${j2.id}`), { e: limited, fetch })).messages[0].text, REVISION_TEXTS.limit(1));
   const monthly = { ...env, REVISION_DAILY_LIMIT: '9', REVISION_MONTHLY_LIMIT: '1' };
-  assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=more`), { e: monthly, fetch })).messages[0].text, REVISION_TEXTS.monthlyLimit(1));
+  assert.equal((await send(pb('Uowner', `m=auto&j=${j2.id}`), { e: monthly, fetch })).messages[0].text, REVISION_TEXTS.monthlyLimit(1));
   assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'), { e: monthly })).messages[0].text, REVISION_TEXTS.monthlyLimit(1), '回数を使い切ったら、はじめから断る');
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 1);
 
   await t.db.query("UPDATE organizations SET status = 'paused'");
   assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'))).messages[0].text, REVISION_TEXTS.paused);
@@ -272,10 +384,10 @@ test('支払いが止まったら停止中にして代表者にカードの変�
 
 test('定期実行：終わったバッチを受け取って知らせる。CRON_SECRET があれば合言葉のない呼び出しは断る', async () => {
   const { j } = await seed();
-  const fetch = apis({ endedAfterChecks: 2 });
-  await send(pb('Ustaff', `m=why&j=${j.id}&f=welcome&r=differ`), { fetch });
+  const fetch = apis({ endedAfterChecks: 2, answer: () => succeeded('【項目：歓迎要件】\n【案1】\nA\n\n【案2】\nB\n\n【案3】\nC') });
+  await send(pb('Ustaff', `m=auto&j=${j.id}`), { fetch });
   assert.equal(fetch.line.pushes().length, 0, '1回目の確認ではまだ');
-  await t.db.query("UPDATE revision_requests SET checked_at = now() - interval '1 minute'");
+  await t.db.query("UPDATE member_requests SET checked_at = now() - interval '1 minute'");
   const cron = (headers = {}, e = env) => handleBrainCron(new Request(`${BASE}/api/cron/brain`, { headers }), e, { db: t.db, fetch, log: () => {} });
   assert.equal((await cron({}, { ...env, CRON_SECRET: 's3cret' })).status, 401);
   const res = await cron({ authorization: 'Bearer s3cret' }, { ...env, CRON_SECRET: 's3cret' });
@@ -285,5 +397,6 @@ test('定期実行：終わったバッチを受け取って知らせる。CRON_
   assert.equal(body.finished, 1);
   assert.equal(body.weekly.sent, 0, '数字がないので週次レポートは送らない');
   assert.equal(body.monthly.started, 0, '今月はじめた契約には、毎月の配信をつくらない');
-  assert.match(fetch.line.pushes()[0].messages[0].text, /歓迎要件の改善案が3つできました/);
+  assert.equal(fetch.line.pushes()[0].messages[0].text, `${REQUEST_TEXTS.ready(LABEL)}\n\n${REQUEST_TEXTS.pickHint}`);
+  assert.equal(fetch.line.pushes()[0].messages[1].contents.contents[0].header.contents[0].text, '歓迎要件｜案1');
 });

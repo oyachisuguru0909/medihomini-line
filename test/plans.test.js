@@ -1,5 +1,5 @@
 // 支払い方（毎月払い／1年分まとめて払い）・13か月目からの自動更新・更新のお知らせ・解約の受け付けと、
-// AIの使用の上限（会員の見直しは月4回、同じ依頼は前の案を見せる、仕組みからの改善案の止め方、使用額のお知らせ）を確かめる。
+// AIの使用の上限（見直しは月4回。仕組みからの改善案は選んで反映したら1回、仕組みからの改善案の止め方、使用額のお知らせ）を確かめる。
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -9,7 +9,7 @@ import { handleWebhook } from '../lib/webhook.js';
 import { sendRenewalNotices, CONTRACT_TEXTS, renewalDate } from '../lib/contract.js';
 import { checkUsageAlerts, monthSpendYen, usageYen } from '../lib/usage.js';
 import { runWeeklyReports } from '../lib/weekly.js';
-import { REVISION_TEXTS } from '../lib/revisions.js';
+import { REVISION_TEXTS, memberRevisionsUsed } from '../lib/revisions.js';
 import { FIELDS } from '../lib/brain/manuscript.js';
 import { TERMS_VERSION } from '../lib/legal.js';
 import { createOrganization, findMember } from '../lib/store.js';
@@ -245,31 +245,46 @@ async function jobSeed() {
   return { org, j };
 }
 
-test('同じ求人・同じ項目・同じ理由の依頼は、7日以内の案を見せて回数を使わない。［新しい案を頼む］なら新しくつくる', async () => {
+test('毎週・毎月の改善案は、選んで反映すると見直しの回数を1回使う。使い切ったら選べず、週次の改善案もつくらない', async () => {
   const { org, j } = await jobSeed();
-  await t.db.query(
-    `INSERT INTO revision_requests (organization_id, job_posting_id, field_key, reason, requested_by, status, options, proposed_at)
-     VALUES ($1, $2, 'title', 'more', 'Uowner', 'proposed', '["A案","B案","C案"]'::jsonb, now())`,
-    [org.id, j.id],
-  );
+  const proposal = async (origin) =>
+    (await t.db.query(
+      `INSERT INTO revision_requests (organization_id, job_posting_id, base_manuscript_id, field_key, reason, requested_by, origin, status, options, proposed_at)
+       VALUES ($1, $2, (SELECT id FROM manuscripts LIMIT 1), 'title', $3, 'system', $3, 'proposed', '["A案","B案","C案"]'::jsonb, now()) RETURNING id`,
+      [org.id, j.id, origin],
+    ))[0].id;
   const fetch = apis();
   const sign = (body) => createHmac('sha256', SECRET).update(body).digest('base64');
-  const tap = async (data) => {
+  const tap = async (data, e = env) => {
     const body = JSON.stringify({ events: [{ type: 'postback', replyToken: 'rt', source: { type: 'user', userId: 'Ustaff' }, postback: { data } }] });
     const pending = [];
-    await handleWebhook(new Request(`${BASE}/api/webhook`, { method: 'POST', headers: { 'x-line-signature': sign(body) }, body }), env, { fetch, db: t.db, log: () => {}, waitUntil: (p) => pending.push(p), sleep: async () => {} });
+    await handleWebhook(new Request(`${BASE}/api/webhook`, { method: 'POST', headers: { 'x-line-signature': sign(body) }, body }), e, { fetch, db: t.db, log: () => {}, waitUntil: (p) => pending.push(p), sleep: async () => {} });
     await Promise.all(pending);
     return fetch.line.replies().at(-1);
   };
-  const reuse = await tap(`m=why&j=${j.id}&f=title&r=more`);
-  assert.equal(reuse[0].text, REVISION_TEXTS.reuse);
-  assert.equal(reuse[2].contents.contents.length, 3, '前の3案');
-  assert.equal(reuse[3].template.actions[0].data, `m=why&j=${j.id}&f=title&r=more&n=1`);
-  assert.equal(reuse[3].template.text, REVISION_TEXTS.reuseNew(3), '前の案も1回に数えている（残り3回）');
-  assert.equal(fetch.claude.created().length, 0, '頭脳には頼まない');
-  const fresh = await tap(`m=why&j=${j.id}&f=title&r=more&n=1`);
-  assert.equal(fresh[0].text, `${REVISION_TEXTS.started}${REVISION_TEXTS.remaining(2)}`);
-  assert.equal(fetch.claude.created().length, 1);
+  const weekly = await proposal('weekly');
+  assert.equal((await tap(`m=pick&r=${weekly}&i=0`))[0].template.text, REVISION_TEXTS.confirmCount(1, 'すまいる清須・児童指導員（正職員）', '訴求文タイトル', 4));
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 0, '選ぶ前は数えない');
+  assert.equal((await tap(`m=apply&r=${weekly}&i=0`))[0].text, REVISION_TEXTS.accepted);
+  assert.equal(await memberRevisionsUsed(t.db, org.id), 1, '選んで反映したら1回');
+
+  // 使い切ったら（上限1回）選べない。案はそのまま残る
+  const one = { ...env, REVISION_MONTHLY_LIMIT: '1' };
+  const monthly = await proposal('monthly');
+  assert.equal((await tap(`m=pick&r=${monthly}&i=0`, one))[0].text, REVISION_TEXTS.limitPick(1));
+  assert.equal((await tap(`m=apply&r=${monthly}&i=0`, one))[0].text, REVISION_TEXTS.limitPick(1));
+  assert.equal((await t.db.query('SELECT status FROM revision_requests WHERE id = $1', [monthly]))[0].status, 'proposed');
+
+  // 効果不良の求人があっても、週次の改善案はつくらない（選べないため）。レポートにその旨を書く
+  await t.db.query("UPDATE revision_requests SET status = 'canceled' WHERE id = $1", [monthly]);
+  const now = new Date();
+  const lastWeek = (() => { const d = new Date(now.getTime() + 9 * 3600000); d.setUTCDate(d.getUTCDate() - d.getUTCDay() - 7); return d.toISOString().slice(0, 10); })();
+  const prev = new Date(Date.parse(`${lastWeek}T00:00:00Z`) - 7 * 86400000).toISOString().slice(0, 10);
+  await t.db.query("INSERT INTO job_metrics (job_posting_id, media, week_start, views, applications) VALUES ($1, 'jobmedley', $2::date, 30, 0), ($1, 'jobmedley', $3::date, 30, 0)", [j.id, lastWeek, prev]);
+  const push = async (to, messages) => fetch('https://api.line.me/v2/bot/message/push', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, messages }) });
+  await runWeeklyReports(t.db, { now, env: one, push, log: () => {}, fetchImpl: fetch, sleep: async () => {}, force: true });
+  assert.match(fetch.line.pushes().at(-1).messages[0].text, /応募が2週続けて0件です。今月の見直しの回数を使い切っているため、改善案は来月お送りします。/);
+  assert.equal(fetch.claude.created().length, 0);
 });
 
 test('使用額：原稿・改善案・月報を足し、8割と上限で運営に1回ずつ知らせる。上限に届いた契約は週次の改善案をつくらない', async () => {
