@@ -64,6 +64,10 @@
           h('dt', {}, 'あなた'), h('dd', {}, `${d.me.name ? `${d.me.name}さん・` : ''}${d.me.roleLabel}`),
           h('dt', {}, 'ご契約日'), h('dd', {}, date(o.startedAt)),
           h('dt', {}, '最低契約期間の満了日（12か月）'), h('dd', {}, date(o.minTermEnd)),
+          h('dt', {}, 'お支払い'), h('dd', {}, o.plan === 'annual' && o.paidThrough
+            ? `1年分まとめて払い（${date(o.paidThrough)}までお支払い済み）。その翌日から毎月10,780円（税込）を自動でお支払い`
+            : '毎月払い（毎月10,780円・税込）。13か月目からは1か月ごとの自動更新'),
+          o.cancelAt ? [h('dt', {}, '解約'), h('dd', {}, `受け付けました。${date(new Date(new Date(o.cancelAt).getTime() - 1000))}まで、ご利用いただけます`)] : null,
         ),
       ),
       h('div', { class: 'card' },
@@ -89,6 +93,7 @@
       ),
       h('div', { class: 'card' },
         h('h2', {}, '改善案の依頼'),
+        d.revisionLimit ? h('p', { class: 'muted' }, `今月の見直しの依頼：あと${Math.max(0, d.revisionLimit.limit - d.revisionLimit.used)}回（毎月${d.revisionLimit.limit}回まで）`) : null,
         d.revisions.length
           ? d.revisions.map((r) => h('div', { class: 'item' },
               h('div', { class: 'row' }, h('span', { class: 'grow' }, r.label), h('span', { class: 'badge' }, r.statusLabel)),

@@ -78,7 +78,7 @@ test('［ジョブメドレー管理］→ 求人 → 項目 → 理由：ボタ
   const { j } = await seed();
   const fetch = apis({ endedAfterChecks: 99 });
   const start = await send(msg('Ustaff', 'ジョブメドレー管理'), { fetch });
-  assert.equal(start.messages[0].text, REVISION_TEXTS.chooseJob);
+  assert.equal(start.messages[0].text, `${REVISION_TEXTS.chooseJob}${REVISION_TEXTS.remaining(4)}`, '今月の残りの回数を見せる（毎月4回まで）');
   assert.deepEqual(quickData(start.messages[0]), [`m=job&j=${j.id}`]);
   assert.equal(start.messages[0].quickReply.items[0].action.label, 'すまいる清須・児童指導員（正職員）', '20文字までならそのまま');
 
@@ -89,7 +89,7 @@ test('［ジョブメドレー管理］→ 求人 → 項目 → 理由：ボタ
   assert.equal(reasons.messages[0].quickReply.items.length, 4);
 
   const why = await send(pb('Ustaff', `m=why&j=${j.id}&f=duties&r=more`), { fetch });
-  assert.equal(why.messages[0].text, REVISION_TEXTS.started);
+  assert.equal(why.messages[0].text, `${REVISION_TEXTS.started}${REVISION_TEXTS.remaining(3)}`);
   const [req] = fetch.claude.created();
   assert.match(req.custom_id, /^rev-\d+$/);
   assert.deepEqual(req.params.output_config, { effort: 'max' });
@@ -189,10 +189,11 @@ test('［ジョブメドレー管理］：原稿がない・ほかの契約の�
 
   const limited = { ...env, REVISION_DAILY_LIMIT: '1' };
   const fetch = apis({ endedAfterChecks: 99 });
-  assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=title&r=more`), { e: limited, fetch })).messages[0].text, REVISION_TEXTS.started);
+  assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=title&r=more`), { e: limited, fetch })).messages[0].text, `${REVISION_TEXTS.started}${REVISION_TEXTS.remaining(3)}`);
   assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=more`), { e: limited, fetch })).messages[0].text, REVISION_TEXTS.limit(1));
   const monthly = { ...env, REVISION_DAILY_LIMIT: '9', REVISION_MONTHLY_LIMIT: '1' };
   assert.equal((await send(pb('Uowner', `m=why&j=${j.id}&f=duties&r=more`), { e: monthly, fetch })).messages[0].text, REVISION_TEXTS.monthlyLimit(1));
+  assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'), { e: monthly })).messages[0].text, REVISION_TEXTS.monthlyLimit(1), '回数を使い切ったら、はじめから断る');
 
   await t.db.query("UPDATE organizations SET status = 'paused'");
   assert.equal((await send(msg('Uowner', 'ジョブメドレー管理'))).messages[0].text, REVISION_TEXTS.paused);
