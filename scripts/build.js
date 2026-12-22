@@ -1,9 +1,9 @@
 // Vercelのビルド時に動く（vercel.json の buildCommand）。
-// 毎回: 規約などのページ（docs/legal/*.md）を public/ に書き出す（/terms /privacy /tokushoho）
+// 毎回: 規約などのページ（docs/legal/*.md）を public/ に書き出す（/terms /privacy /tokushoho）。LP（docs/lp/index.html）をサイトのトップ（public/index.html）に置く
 // 本番のデプロイのときだけ:
 // 1. データベースの表を最新の版にそろえる（失敗したらデプロイを止める）
 // 2. 会員用リッチメニューを最新にする（画像かボタンが変わったときだけ登録し直す。失敗してもデプロイは止めない）
-import { readFile } from 'node:fs/promises';
+import { copyFile, readFile } from 'node:fs/promises';
 import { buildLegalPages } from '../lib/legal.js';
 import { neon } from '@neondatabase/serverless';
 import { fromNeon } from '../lib/db.js';
@@ -14,6 +14,9 @@ const { VERCEL_ENV, DATABASE_URL, LINE_CHANNEL_ACCESS_TOKEN } = process.env;
 
 const legal = await buildLegalPages(new URL('../public/', import.meta.url), new URL('../docs/legal/', import.meta.url));
 console.log(`規約などのページを書き出しました（${legal.join(', ')}）`);
+// LPの原本は docs/lp/index.html（直すのはそちらだけ。ominas.netからはリンクしない・検索除け。2026-12-22に公開）
+await copyFile(new URL('../docs/lp/index.html', import.meta.url), new URL('../public/index.html', import.meta.url));
+console.log('LPをサイトのトップに置きました（/）');
 
 if (VERCEL_ENV && VERCEL_ENV !== 'production') {
   console.log(`本番以外のデプロイ（${VERCEL_ENV}）なので、データベースとリッチメニューの更新はしません`);

@@ -120,7 +120,7 @@
 
 **友だち追加のリンク**：`https://（ドメイン）/line` を開くと、LINE公式アカウントの友だち追加のページへ移る（ベーシックIDはLINEから取るので、手で書かない）。LP・Xの投稿・名刺に載せる
 
-**LP（たたき台）**：`docs/lp/index.html`（まだ公開していない。公開するときは `public/index.html` に置く）
+**LP**：https://medihomini-line.vercel.app/ （2026-12-22に公開）。原本は `docs/lp/index.html` で、ビルドのたびにサイトのトップ（`public/index.html`）に置く（直すのは原本だけ）。既存のクライアントが移らないよう、ominas.netには載せずリンクもしない。検索除け（noindex）。受付開始の時期は載せない（本人決定）。ボタンはすべて /line（友だち追加）
 
 **規約などのページ**（ビルドのたびに `docs/legal/*.md` から `public/` に書き出す）
 
