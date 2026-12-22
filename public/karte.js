@@ -1,10 +1,11 @@
 // カルテのページ（管理者用）の動き。lib/liff-admin-page.js が読み込む。
+// いちばん上に「運営のやること」（反映待ちの改善案・新着表示のお願い・担当へ回した相談・先週の数字の入力待ち）。
 // 事業所・スタッフの声・求人を入れ、［原稿をつくる］で頭脳に原稿をつくらせ、できた12項目を確認・コピーする。
 (() => {
   'use strict';
   const C = window.KARTE_CONFIG;
   const $ = (id) => document.getElementById(id);
-  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [], onboarding: [], refreshFields: [], metrics: [], lastWeek: null }, orgId: null, brainReady: false };
+  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [], onboarding: [], refreshFields: [], metrics: [], lastWeek: null }, orgId: null, brainReady: false, tasks: null };
   let idToken = null;
 
   const AGE_BANDS = ['20代前半', '20代後半', '30代前半', '30代後半', '40代前半', '40代後半', '50代前半', '50代後半', '60代以上'];
@@ -150,8 +151,80 @@
     state.orgs = r.orgs;
     state.options = r.options;
     state.brainReady = r.brainReady;
+    state.tasks = r.tasks || null;
     if (!state.orgs.some((o) => o.id === state.orgId)) state.orgId = state.orgs[0]?.id ?? null;
     render();
+  }
+
+  // ───── 運営のやること（実行システムができるまで、手で行うこと） ─────
+  const when = (v) => (v ? new Date(v).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+  async function finishTask(action, id) {
+    try {
+      const r = await api(action, { id });
+      state.tasks = r.tasks;
+      toast(action === 'applied' ? '反映済みにして、会員にお知らせしました' : '新着にした日を残して、会員にお知らせしました');
+      render();
+    } catch (err) {
+      toast(err.message, true);
+      await load();
+    }
+  }
+
+  function tasksCard() {
+    const t = state.tasks;
+    if (!t) return null;
+    const n = t.applies.length + t.refreshes.length + t.escalations.length + t.metricsMissing.length;
+    return h('div', { class: 'card' },
+      h('h2', {}, n ? `運営のやること（${n}件）` : '運営のやること'),
+      n ? null : h('p', { class: 'muted' }, 'いまはありません。'),
+      t.applies.length
+        ? [
+            h('h3', {}, `反映待ちの改善案（${t.applies.length}件）`),
+            h('p', { class: 'muted' }, 'ジョブメドレーの管理画面で、その求人の欄に貼って保存してから［反映しました］を押してください。会員にお知らせします。'),
+            t.applies.map((a) => h('div', { class: 'item' },
+              h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${a.org}／${a.job}`), h('span', { class: 'badge' }, a.field)),
+              h('div', { class: 'muted' }, `${when(a.chosenAt)} ${a.chooser ? `${a.chooser}さんが選択` : ''}${a.fromReport ? '（レポートの改善案）' : ''}`),
+              a.scout ? h('p', { class: 'muted' }, 'スカウトの作戦と送る相手を、この内容に変えます（［反映しました］を押すと、カルテのスカウトの欄に入ります）。') : null,
+              h('div', { class: 'row' }, h('span', { class: 'grow' }), copyButton(a.text)),
+              h('textarea', { readonly: true }, a.text),
+              a.html ? h('iframe', { sandbox: '', title: '訴求文の見た目', srcdoc: `<meta charset="utf-8"><body style="margin:12px;font-family:sans-serif">${a.text}</body>` }) : null,
+              twoStep('反映しました', 'もう一度押すと、会員に知らせます', () => finishTask('applied', a.id)),
+            )),
+          ]
+        : null,
+      t.refreshes.length
+        ? [
+            h('h3', {}, `新着表示のお願い（${t.refreshes.length}件）`),
+            h('p', { class: 'muted' }, 'ジョブメドレーの管理画面で、次の欄の文末を1文字だけ変えて保存してください（条件の欄には触れません）。保存して新着になったら［新着にしました］を押してください。'),
+            t.refreshes.map((r) => h('div', { class: 'item' },
+              h('div', { class: 'row' }, h('strong', { class: 'grow' }, r.org), h('span', { class: 'badge' }, `「${r.field}」の文末`)),
+              h('div', { class: 'muted' }, `${when(r.answeredAt)} 会員が［新着にする］`),
+              h('ul', {}, r.jobs.map((j) => h('li', {}, `${j.label}：${j.change}`))),
+              twoStep('新着にしました', 'もう一度押すと、会員に知らせます', () => finishTask('refreshed', r.id)),
+            )),
+          ]
+        : null,
+      t.escalations.length
+        ? [
+            h('h3', {}, `担当へ回した相談（7日以内・${t.escalations.length}件）`),
+            h('p', { class: 'muted' }, '返事は、LINE公式アカウントの管理画面のチャットから送ってください（自動では答えていません）。'),
+            t.escalations.map((c) => h('div', { class: 'item' },
+              h('div', { class: 'row' }, h('strong', { class: 'grow' }, `${c.org}${c.member ? `／${c.member}さん` : ''}`), h('span', { class: 'muted' }, when(c.at))),
+              c.question ? h('div', {}, `相談：${c.question}`) : null,
+              h('div', { class: 'muted' }, `自動の返事：${c.reply}`),
+            )),
+            h('p', {}, h('a', { href: 'https://chat.line.biz/', target: '_blank', rel: 'noopener' }, 'LINE公式アカウントのチャットを開く')),
+          ]
+        : null,
+      t.metricsMissing.length
+        ? [
+            h('h3', {}, `先週（${range(t.metricsWeek)}）の数字がまだの求人（${t.metricsMissing.length}件）`),
+            h('ul', {}, t.metricsMissing.map((j) => h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); state.orgId = j.organizationId; render(); } }, `${j.org}／${j.job}`)))),
+            h('p', { class: 'muted' }, '契約を選ぶと、求人ごとの「毎週の数字」から入れられます。そろうと週次レポートが送られます。'),
+          ]
+        : null,
+    );
   }
 
   function render() {
@@ -163,6 +236,8 @@
       app.hidden = false;
       return;
     }
+    const tasks = tasksCard();
+    if (tasks) app.append(tasks);
     const select = h('select', { onchange: (e) => { state.orgId = Number(e.target.value); render(); } }, state.orgs.map((o) => h('option', { value: o.id }, `#${o.id} ${o.name}`)));
     select.value = state.orgId;
     const org = state.orgs.find((o) => o.id === state.orgId);

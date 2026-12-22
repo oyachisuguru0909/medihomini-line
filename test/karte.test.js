@@ -233,3 +233,44 @@ test('管理者がLINEで「カルテ」と送ると、カルテのページの�
   await handleWebhook(new Request('https://x/api/webhook', { method: 'POST', headers: { 'x-line-signature': sign }, body }), env, { fetch: line, db: t.db, log: () => {} });
   assert.match(line.replies()[0][0].text, /^カルテ（事業所・求人・原稿）\nhttps:\/\/liff\.line\.me\/2013274470-Admin001/);
 });
+
+test('運営のやること：反映待ち・新着表示のお願い・担当へ回した相談・先週の数字の入力待ちを並べ、カルテのページから済ませられる（会員に知らせる）', async () => {
+  const { org, j } = await seed();
+  await t.db.query("INSERT INTO line_users (line_user_id, display_name, organization_id, role) VALUES ('Uowner', '山田', $1, 'owner')", [org.id]);
+  await t.db.query("INSERT INTO manuscripts (job_posting_id, fields, created_at) VALUES ($1, $2::jsonb, now() - interval '30 days')", [j.id, JSON.stringify({ title: 'いまのタイトル', duties: '仕事内容' })]);
+  const [rev] = await t.db.query(
+    "INSERT INTO revision_requests (organization_id, job_posting_id, field_key, reason, requested_by, chosen_by, status, chosen_text, chosen_at, origin) VALUES ($1, $2, 'title', 'weekly', 'system', 'Uowner', 'queued', '新しいタイトル', now(), 'weekly') RETURNING id",
+    [org.id, j.id],
+  );
+  const [run] = await t.db.query(
+    "INSERT INTO monthly_runs (organization_id, month, status, refresh_job_ids, refresh_answer, refresh_answered_by, refresh_answered_at) VALUES ($1, '2026-12-01', 'sent', $2::jsonb, 'ok', 'Uowner', now()) RETURNING id",
+    [org.id, JSON.stringify([j.id])],
+  );
+  await t.db.query("INSERT INTO consult_messages (organization_id, line_user_id, role, content) VALUES ($1, 'Uowner', 'user', '時給を上げました')", [org.id]);
+  await t.db.query("INSERT INTO consult_messages (organization_id, line_user_id, role, content, escalated) VALUES ($1, 'Uowner', 'assistant', '担当に確認して、このトークでお返事します。', true)", [org.id]);
+
+  const { body } = await admin('karte');
+  const tasks = body.tasks;
+  assert.deepEqual(tasks.applies.map((a) => [a.org, a.job, a.field, a.text, a.chooser, a.fromReport]), [[`#${org.id} 社会福祉法人テスト会`, 'すまいる清須・児童指導員（正職員）', '訴求文タイトル', '新しいタイトル', '山田', true]]);
+  assert.deepEqual(tasks.refreshes.map((r) => [r.field, r.jobs]), [['仕事内容', [{ label: 'すまいる清須・児童指導員（正職員）', change: '全角スペースを足す' }]]]);
+  assert.deepEqual(tasks.escalations.map((c) => [c.member, c.question]), [['山田', '時給を上げました']]);
+  assert.deepEqual(tasks.metricsMissing.map((m) => m.job), ['すまいる清須・児童指導員（正職員）'], '先週の数字がまだ');
+
+  // ［反映しました］：反映済みにして会員に知らせ、やることから消える。2回目は済んでいると返す
+  const applied = await admin('applied', { id: rev.id });
+  assert.equal(applied.status, 200);
+  assert.equal(applied.body.tasks.applies.length, 0);
+  assert.match(applied.apis.line.pushes().find((p) => p.to === 'Uowner').messages[0].text, /^ジョブメドレーの原稿に反映しました（すまいる清須・児童指導員（正職員）・訴求文タイトル）。/);
+  const [latest] = await t.db.query('SELECT fields FROM manuscripts ORDER BY id DESC LIMIT 1');
+  assert.equal(latest.fields.title, '新しいタイトル');
+  const again = await admin('applied', { id: rev.id });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.message, ADMIN_TEXTS.alreadyDone);
+
+  // ［新着にしました］
+  const refreshed = await admin('refreshed', { id: run.id });
+  assert.equal(refreshed.body.tasks.refreshes.length, 0);
+  assert.ok(refreshed.apis.line.pushes().some((p) => p.to === 'Uowner'));
+  assert.equal((await t.db.query('SELECT refresh_remove FROM job_postings WHERE id = $1', [j.id]))[0].refresh_remove, true, '次の月は消す番');
+  assert.equal((await admin('refreshed', { id: run.id })).status, 409);
+});
