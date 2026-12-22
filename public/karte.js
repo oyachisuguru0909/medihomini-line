@@ -5,7 +5,7 @@
   'use strict';
   const C = window.KARTE_CONFIG;
   const $ = (id) => document.getElementById(id);
-  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [], onboarding: [], refreshFields: [], metrics: [], lastWeek: null }, orgId: null, brainReady: false, tasks: null };
+  const state = { orgs: [], options: { serviceTypes: [], employmentTypes: [], onboarding: [], refreshFields: [], metrics: [], lastWeek: null }, orgId: null, brainReady: false, tasks: null, scouts: { counts: [], limit: 300 } };
   let idToken = null;
 
   const AGE_BANDS = ['20代前半', '20代後半', '30代前半', '30代後半', '40代前半', '40代後半', '50代前半', '50代後半', '60代以上'];
@@ -152,6 +152,7 @@
     state.options = r.options;
     state.brainReady = r.brainReady;
     state.tasks = r.tasks || null;
+    state.scouts = r.scouts || state.scouts;
     if (!state.orgs.some((o) => o.id === state.orgId)) state.orgId = state.orgs[0]?.id ?? null;
     render();
   }
@@ -414,6 +415,7 @@
           await load();
         })),
         metricsSection(j, org),
+        scoutSection(j, org),
       );
     });
     return h('div', {},
@@ -425,6 +427,54 @@
         await load();
       })),
     );
+  }
+
+  // ───── スカウト文づくり（相手のプロフィールを貼る → 件名と本文。プロフィールと文はサーバーに残さない） ─────
+  function scoutSection(j, org) {
+    const used = (state.scouts.counts.find((c) => c.organization_id === org.id) || {}).n || 0;
+    const note = h('p', { class: 'muted' }, `この契約の今月のスカウト文づくり：${used}回／${state.scouts.limit}回まで`);
+    const profile = h('textarea', { rows: 6, placeholder: 'ジョブメドレーのスカウト画面から、相手のプロフィール（資格・経験・希望の条件・自己PRなど）を貼ってください。名前や連絡先は貼らなくて大丈夫です。' });
+    const out = h('div', {});
+    const btn = h('button', { type: 'button', class: 'primary' }, 'スカウト文をつくる');
+    btn.addEventListener('click', async () => {
+      if (!state.brainReady) { toast('頭脳のキーがまだ設定されていません', true); return; }
+      btn.disabled = true;
+      const started = Date.now();
+      const tick = setInterval(() => { btn.textContent = `つくっています…${Math.round((Date.now() - started) / 1000)}秒`; }, 1000);
+      try {
+        const { scout } = await api('scout', { jobPostingId: j.id, profile: profile.value });
+        out.replaceChildren(
+          h('div', { class: 'item' },
+            h('div', { class: 'row' }, h('strong', { class: 'grow' }, `切り口：${scout.angle}`), h('span', { class: 'muted' }, `約${Math.round(scout.yen * 10) / 10}円・今月あと${scout.left}回`)),
+            scout.warnings.length ? h('div', { class: 'card bad' }, '送る前に直してください：', h('ul', {}, scout.warnings.map((w) => h('li', {}, w)))) : null,
+            h('div', { class: 'row' }, h('strong', { class: 'grow' }, '件名'), copyButton(scout.title)),
+            h('pre', {}, scout.title),
+            h('div', { class: 'row' }, h('strong', { class: 'grow' }, '本文'), copyButton(scout.body)),
+            h('pre', {}, scout.body),
+          ),
+        );
+        note.textContent = `この契約の今月のスカウト文づくり：${state.scouts.limit - scout.left}回／${state.scouts.limit}回まで`;
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        clearInterval(tick);
+        btn.textContent = 'スカウト文をつくる';
+        btn.disabled = false;
+      }
+    });
+    const st = j.strategy;
+    const stView = st && st.strategy
+      ? h('div', { class: 'item' },
+        h('strong', {}, st.status === 'adopted' ? `今月の作戦（${st.adopted_by === 'auto' ? '返事がなく3日たったので使っています' : '会員が選びました'}）` : '今月の作戦（会員の返事待ち。見せてから3日で使います）'),
+        h('pre', {}, [
+          `推すポイント：\n${(st.strategy.points || []).map((p, i) => `${i + 1}. ${p}`).join('\n')}`,
+          (st.strategy.angles || []).length ? `切り口：\n${st.strategy.angles.map((a) => `・${a.layer}：${a.text}`).join('\n')}` : '',
+          st.strategy.aim ? `ねらい：${st.strategy.aim}` : '',
+        ].filter(Boolean).join('\n')))
+      : h('p', { class: 'muted' }, '今月の作戦：まだありません（毎月はじめの配信で、スカウトの欄がある求人ごとにつくります）');
+    return h('details', {}, h('summary', {}, 'スカウト文をつくる（1通ずつ）'),
+      h('p', { class: 'muted' }, 'カルテのスカウトの欄（作戦と送る相手）・今月の作戦・最新の原稿をもとに、相手に合わせて①キャッチコピー ②サブキャッチ ③✓条件 ④CTAで書きます。30秒〜1分ほどかかります。'),
+      stView, note, profile, h('div', { class: 'row' }, btn), out);
   }
 
   // ───── 原稿 ─────
