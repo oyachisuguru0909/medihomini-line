@@ -325,8 +325,9 @@ test('毎月の配信：最後の週の数字がそろったら作り始め、�
   const body = await res.json();
   assert.equal(body.finished, 3);
   assert.equal(body.bundles.sent, 1);
-  const pushes = fetch.line.pushes();
+  const pushes = fetch.line.pushes().filter((p) => !/^【毎朝の点検】/.test(p.messages[0].text ?? ''));
   assert.deepEqual(pushes.map((p) => p.to), ['Uowner', 'Ustaff'], '1人1回の配信');
+  assert.equal(body.health.sent, true, '毎朝の点検も同じ定期実行で動く（テストの環境変数が足りないので知らせる）');
   const [report, intro, carousel, ask] = pushes[0].messages;
   assert.equal(report.altText, '【2026年12月の月報】応募 8件（前期 4件）');
   assert.equal(report.contents.footer.contents[0].action.uri, `https://liff.line.me/${env.LIFF_MYPAGE_ID}?report=${run.id}`);
@@ -348,7 +349,7 @@ test('毎月の配信：最後の週の数字がそろったら作り始め、�
   assert.equal(more[1].contents.contents.length, 3);
   // もう一度動いても、つくらない・送らない
   await handleBrainCron(new Request(`${BASE}/api/cron/brain`), env, { db: t.db, fetch, log: () => {}, now: JAN3, sleep: async () => {} });
-  assert.equal(fetch.line.pushes().length, 2);
+  assert.equal(fetch.line.pushes().filter((p) => !/^【毎朝の点検】/.test(p.messages[0].text ?? '')).length, 2);
   assert.equal((await t.db.query('SELECT count(*)::int AS n FROM monthly_runs'))[0].n, 1);
   void org;
 });
