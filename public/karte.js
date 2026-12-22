@@ -462,18 +462,20 @@
         btn.disabled = false;
       }
     });
-    const st = j.strategy;
-    const stView = st && st.strategy
+    const lines = (st) => [
+      `推すポイント：\n${(st.points || []).map((p, i) => `${i + 1}. ${p}`).join('\n')}`,
+      (st.angles || []).length ? `切り口：\n${st.angles.map((a) => `・${a.layer}：${a.text}`).join('\n')}` : '',
+      st.aim ? `ねらい：${st.aim}` : '',
+    ].filter(Boolean).join('\n');
+    const cur = j.strategy && j.strategy.current;
+    const pend = j.strategy && j.strategy.pending;
+    const stView = cur || pend
       ? h('div', { class: 'item' },
-        h('strong', {}, st.status === 'adopted' ? `今月の作戦（${st.adopted_by === 'auto' ? '返事がなく3日たったので使っています' : '会員が選びました'}）` : '今月の作戦（会員の返事待ち。見せてから3日で使います）'),
-        h('pre', {}, [
-          `推すポイント：\n${(st.strategy.points || []).map((p, i) => `${i + 1}. ${p}`).join('\n')}`,
-          (st.strategy.angles || []).length ? `切り口：\n${st.strategy.angles.map((a) => `・${a.layer}：${a.text}`).join('\n')}` : '',
-          st.strategy.aim ? `ねらい：${st.strategy.aim}` : '',
-        ].filter(Boolean).join('\n')))
-      : h('p', { class: 'muted' }, '今月の作戦：まだありません（毎月はじめの配信で、スカウトの欄がある求人ごとにつくります）');
+        cur ? [h('strong', {}, `いま使っている作戦（会員が${cur.adopted_at ? new Date(cur.adopted_at).toLocaleDateString('ja-JP') : ''}に選択）`), h('pre', {}, lines(cur.strategy || {}))] : null,
+        pend ? [h('strong', {}, '今月の作戦の案（会員の返事待ち。選ばれるまでは使いません）'), h('pre', {}, lines(pend.strategy || {}))] : null)
+      : h('p', { class: 'muted' }, '今月の作戦：まだありません（毎月はじめの配信で、スカウトの欄がある求人ごとにつくり、会員が選んだら使います）');
     return h('details', {}, h('summary', {}, 'スカウト文をつくる（1通ずつ）'),
-      h('p', { class: 'muted' }, 'カルテのスカウトの欄（作戦と送る相手）・今月の作戦・最新の原稿をもとに、相手に合わせて①キャッチコピー ②サブキャッチ ③✓条件 ④CTAで書きます。30秒〜1分ほどかかります。'),
+      h('p', { class: 'muted' }, 'カルテのスカウトの欄（作戦と送る相手）・会員が選んだ作戦・最新の原稿をもとに、相手に合わせて①キャッチコピー ②サブキャッチ ③✓条件 ④CTAで書きます。30秒〜1分ほどかかります。'),
       stView, note, profile, h('div', { class: 'row' }, btn), out);
   }
 

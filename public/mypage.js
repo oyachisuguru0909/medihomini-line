@@ -84,6 +84,7 @@
           : h('p', { class: 'muted' }, '初期設計の打ち合わせのあと、ここに求人と原稿が出ます。'),
         h('div', { id: 'manuscript' }),
       ),
+      strategyCard(d),
       h('div', { class: 'card' },
         h('h2', {}, '月報'),
         d.reports.length
@@ -120,6 +121,58 @@
       ),
     );
     app.hidden = false;
+  }
+
+  // スカウトの作戦：いま使っているもの（選んだもの）と、毎月の案。［この作戦で送る］は見直しの回数に数えない
+  function strategyLines(st) {
+    return [
+      h('div', {}, h('b', {}, '推すポイント')),
+      h('ol', {}, (st.points || []).map((p) => h('li', {}, p))),
+      (st.angles || []).length ? [h('div', {}, h('b', {}, '切り口')), h('ul', {}, st.angles.map((a) => h('li', {}, `${a.layer}：${a.text}`)))] : null,
+      st.aim ? h('div', { class: 'muted' }, `ねらい：${st.aim}`) : null,
+    ];
+  }
+  function strategyCard(d) {
+    const jobs = d.jobs.filter((j) => j.strategy && (j.strategy.current || j.strategy.pending));
+    return h('div', { class: 'card', id: 'strategy' },
+      h('h2', {}, 'スカウトの作戦'),
+      h('p', { id: 'strategy-msg', class: 'ok' }),
+      jobs.length
+        ? jobs.map((j) => h('div', { class: 'item' },
+            h('strong', {}, j.label),
+            j.strategy.pending
+              ? h('div', {},
+                  h('div', { class: 'row' }, h('span', { class: 'grow' }, '今月の作戦の案'), h('span', { class: 'badge' }, '返事待ち')),
+                  strategyLines(j.strategy.pending),
+                  h('button', { class: 'btn primary', type: 'button', onclick: (e) => adopt(j.strategy.pending.id, e.currentTarget) }, 'この作戦で送る'),
+                  h('p', { class: 'muted' }, '押すまでは、いまの作戦のまま送ります。直したいときは、トークの［ジョブメドレー管理］から、原稿の直しとまとめて頼めます（見直しの1回に数えます）。'),
+                )
+              : null,
+            j.strategy.current
+              ? h('div', {}, h('div', { class: 'muted' }, `いま使っている作戦（${date(j.strategy.current.adoptedAt)}に選択）`), strategyLines(j.strategy.current))
+              : null,
+          ))
+        : h('p', { class: 'muted' }, '毎月はじめに、求人ごとのスカウトの作戦をLINEでお送りします。'),
+    );
+  }
+  async function adopt(id, btn) {
+    btn.disabled = true;
+    let message;
+    try {
+      message = (await api('strategy', { id })).message;
+    } catch (err) {
+      message = err.message || String(err);
+    }
+    try {
+      render(await api('home'));
+    } catch {
+      btn.disabled = false;
+    }
+    const box = $('strategy-msg');
+    if (box) {
+      box.textContent = message || '';
+      $('strategy').scrollIntoView({ behavior: 'smooth' });
+    }
   }
 
   async function openReport(id) {

@@ -1,5 +1,6 @@
-// 毎月のスカウトの作戦（指示書16章）：毎月の配信に入れて会員に見せ、［この作戦で送る］か、見せてから3日で使う。
-// 会員の依頼でスカウトの欄が変わったら外す。スカウト文づくりは、使うことになった作戦を見る。
+// 毎月のスカウトの作戦（指示書16章）：毎月の配信に入れて会員に見せ、［この作戦で送る］（LINEか会員ページ）で選ばれたら使う。
+// 選ばれるまでは使わない（指示書3章：会員の確認なしにスカウトの作戦を変えない）。週次レポートで返事待ちを知らせる。
+// 会員の依頼でスカウトの欄が変わったら外す。新しい作戦が届いたら古いほうは選べない。スカウト文づくりは、選ばれた作戦を見る。
 // データベースはPGlite、LINE・Claude（バッチとふつうのMessages API）はにせもの。
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +8,9 @@ import { createHmac } from 'node:crypto';
 import { handleWebhook } from '../lib/webhook.js';
 import { handleBrainCron } from '../lib/cron.js';
 import { runMonthly, checkMonthlyBundles } from '../lib/monthly.js';
-import { parseStrategy, strategyText, strategyParams, adoptDueStrategies, STRATEGY_TEXTS } from '../lib/strategy.js';
+import { parseStrategy, strategyText, strategyParams, STRATEGY_TEXTS } from '../lib/strategy.js';
+import { runWeeklyReports } from '../lib/weekly.js';
+import { handleMemberApi } from '../lib/member-api.js';
 import { writeScout } from '../lib/scouts.js';
 import { completeRevision } from '../lib/revisions.js';
 import { createOrganization } from '../lib/store.js';
@@ -152,7 +155,6 @@ test('毎月の配信に作戦を入れる：スカウトの欄がある求人�
   const res = await handleBrainCron(new Request(`${BASE}/api/cron/brain`), env, { db: t.db, fetch, log: () => {}, now: JAN2, sleep: async () => {} });
   const body = await res.json();
   assert.equal(body.bundles.sent, 1);
-  assert.deepEqual(body.strategies, { adopted: 0 });
   const pushes = bundlePushes(fetch);
   assert.deepEqual(pushes.map((p) => p.to), ['Uowner', 'Ustaff']);
   const messages = pushes[0].messages;
@@ -162,7 +164,7 @@ test('毎月の配信に作戦を入れる：スカウトの欄がある求人�
   const bubble = card.contents.contents[0];
   assert.equal(bubble.header.contents[1].text, 'すまいる清須・児童指導員（正職員）');
   assert.ok(bubble.body.contents.some((c) => c.text === '1. 4月入職の相談ができる'));
-  assert.ok(bubble.body.contents.some((c) => c.text === STRATEGY_TEXTS.autoNote));
+  assert.ok(bubble.body.contents.some((c) => c.text === STRATEGY_TEXTS.note));
   assert.equal(bubble.footer.contents[0].action.data, `m=stg&s=${row.id}`);
   assert.equal(bubble.footer.contents[1].action.data, `m=fix&j=${j.id}`, '［直す］は見直しの依頼の入口');
   const [shown] = await t.db.query('SELECT status, shown_at, strategy FROM scout_strategies');
@@ -186,7 +188,8 @@ test('毎月の配信に作戦を入れる：スカウトの欄がある求人�
   // カルテのページに出る
   const karte = (await getKarte(t.db)).find((o) => o.id === org.id);
   const jobs = karte.facilities[0].jobs;
-  assert.equal(jobs.find((x) => x.id === j.id).strategy.status, 'adopted');
+  assert.equal(jobs.find((x) => x.id === j.id).strategy.current.id, row.id);
+  assert.equal(jobs.find((x) => x.id === j.id).strategy.pending, null);
   assert.equal(jobs.find((x) => x.id === k.id).strategy, null);
 
   // スカウト文づくりは、使うことになった作戦を見る
@@ -198,39 +201,91 @@ test('毎月の配信に作戦を入れる：スカウトの欄がある求人�
   };
   const s = await writeScout(t.db, { jobPostingId: j.id, profile: '保有資格：保育士\n経験：保育園で5年\n希望：土日休み', env, fetchImpl: messagesApi });
   assert.equal(s.title, '4月から少人数の療育へ');
-  assert.match(calls[0].messages[0].content, /【今月の作戦】\n推すポイント：\n1\. 4月入職の相談ができる/);
+  assert.match(calls[0].messages[0].content, /【会員が選んだ作戦】\n推すポイント：\n1\. 4月入職の相談ができる/);
 });
 
-test('見せてから3日たったら使う。会員の依頼でスカウトの欄が変わったら外す。つくれなかった作戦は見せない', async () => {
+test('選ばれるまでは使わない：週次レポートで知らせ、会員ページから選べる。新しい作戦が届いたら古いほうは選べない。スカウトの欄が変わったら外す', async () => {
   const { org, j } = await seed();
   const fetch = apis();
   await runMonthly(t.db, { now: JAN2, env, log: () => {}, fetchImpl: fetch, sleep: async () => {} });
   await handleBrainCron(new Request(`${BASE}/api/cron/brain`), env, { db: t.db, fetch, log: () => {}, now: JAN2, sleep: async () => {} });
   const [row] = await t.db.query('SELECT * FROM scout_strategies');
+  assert.equal(row.status, 'proposed');
   assert.ok(row.shown_at);
-  await t.db.query("UPDATE scout_strategies SET shown_at = now() - interval '2 days'");
-  assert.equal(await adoptDueStrategies(t.db), 0, '2日ではまだ');
-  await t.db.query("UPDATE scout_strategies SET shown_at = now() - interval '3 days 1 minute'");
-  assert.equal(await adoptDueStrategies(t.db), 1);
-  const [auto] = await t.db.query('SELECT status, adopted_by FROM scout_strategies');
-  assert.deepEqual(auto, { status: 'adopted', adopted_by: 'auto' });
 
-  // 会員の依頼で、スカウトの作戦と送る相手が変わった（運営が［反映しました］）
+  // 選ばれていない案は、スカウト文づくりに使わない（カルテのスカウトの欄だけ）
+  const calls = [];
+  const messagesApi = async (url, init) => {
+    const b = JSON.parse(init.body);
+    calls.push(b);
+    return new Response(JSON.stringify({ model: b.model, stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 10 }, content: [{ type: 'text', text: '【切り口】\n経験者\n【件名】\n少人数の療育へ\n【本文】\n保育の経験がある方にぜひ知ってほしくて。\n✓ 土日祝休み\n✓ 少人数\n見学や面談だけでも大丈夫です。お電話・メッセージでのご質問もどうぞ。' }] }));
+  };
+  await writeScout(t.db, { jobPostingId: j.id, profile: '保有資格：保育士\n経験：保育園で5年\n希望：土日休み', env, fetchImpl: messagesApi });
+  assert.match(calls[0].messages[0].content, /【会員が選んだ作戦】\nなし/);
+  assert.match(calls[0].messages[0].content, /推すこと：少人数・土日休み/);
+
+  // 週次レポートで、返事待ちを知らせる（毎週。選ばれたら出ない）
+  const weekly = await runWeeklyReports(t.db, { now: JAN2, env, push: pushFn(fetch), log: () => {}, fetchImpl: fetch, sleep: async () => {}, organizationId: org.id, force: true });
+  assert.equal(weekly.sent, 1);
+  const report = fetch.line.pushes().filter((p) => /^【週次レポート】/.test(p.messages[0].text ?? '')).pop();
+  assert.match(report.messages[0].text, /今月のスカウトの作戦が、まだ選ばれていません（すまいる清須・児童指導員（正職員））/);
+
+  // 会員ページ：案と［この作戦で送る］→ 選ぶと「いま使っている作戦」になる（回数は使わない）
+  const memberCall = async (payload) => {
+    const res = await handleMemberApi(new Request(`${BASE}/api/app/member`, { method: 'POST', body: JSON.stringify({ idToken: 'id-Ustaff', ...payload }) }), { ...env, LIFF_ID: '2013274470-Lk9GuVNi' }, { db: t.db, fetch, log: () => {} });
+    return { status: res.status, body: await res.json() };
+  };
+  const home = await memberCall({ action: 'home' });
+  const mine = home.body.jobs.find((x) => x.id === j.id);
+  assert.equal(mine.strategy.pending.id, row.id);
+  assert.deepEqual(mine.strategy.pending.points, ['4月入職の相談ができる', '少人数で1人ずつ向き合える療育', '土日祝休みで年間休日120日']);
+  assert.equal(mine.strategy.current, null);
+  assert.equal(home.body.jobs.find((x) => x.id !== j.id).strategy, null);
+  const usedBefore = home.body.revisionLimit.used;
+  const ok = await memberCall({ action: 'strategy', id: row.id });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.message, STRATEGY_TEXTS.adopted('すまいる清須・児童指導員（正職員）'));
+  const again = await memberCall({ action: 'strategy', id: row.id });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.message, STRATEGY_TEXTS.already);
+  const after = (await memberCall({ action: 'home' })).body;
+  assert.equal(after.jobs.find((x) => x.id === j.id).strategy.current.id, row.id);
+  assert.equal(after.jobs.find((x) => x.id === j.id).strategy.pending, null);
+  assert.equal(after.revisionLimit.used, usedBefore, '作戦を選んでも、見直しの回数は使わない');
+  const [adopted] = await t.db.query('SELECT status, adopted_by FROM scout_strategies');
+  assert.deepEqual(adopted, { status: 'adopted', adopted_by: 'Ustaff' });
+
+  // 次の月の作戦が届いたら、前の月の案のボタンは使えない
+  const [next] = await t.db.query(
+    `INSERT INTO scout_strategies (organization_id, job_posting_id, status, strategy, shown_at) VALUES ($1, $2, 'proposed', $3::jsonb, now()) RETURNING id`,
+    [org.id, j.id, JSON.stringify({ aim: '', points: ['新年度のスタートを応援', '少人数', '土日祝休み'], angles: [{ layer: '経験者', text: '経験を活かせる' }] })],
+  );
+  const [newer] = await t.db.query(
+    `INSERT INTO scout_strategies (organization_id, job_posting_id, status, strategy, shown_at) VALUES ($1, $2, 'proposed', $3::jsonb, now()) RETURNING id`,
+    [org.id, j.id, JSON.stringify({ aim: '', points: ['a', 'b'], angles: [{ layer: '経験者', text: 'c' }] })],
+  );
+  const stale = await send(pb('Uowner', `m=stg&s=${next.id}`), fetch);
+  assert.equal(stale[0].text, STRATEGY_TEXTS.superseded, '後から届いた案があれば、前の案は選べない');
+  await t.db.query('DELETE FROM scout_strategies WHERE id = $1', [newer.id]);
+  const fresh = await send(pb('Uowner', `m=stg&s=${next.id}`), fetch);
+  assert.equal(fresh[0].text, STRATEGY_TEXTS.adopted('すまいる清須・児童指導員（正職員）'));
+
+  // 会員の依頼で、スカウトの作戦と送る相手が変わった（運営が［反映しました］）→ その求人の作戦は外す
   const [rev] = await t.db.query(
     `INSERT INTO revision_requests (organization_id, job_posting_id, field_key, reason, requested_by, status, options, chosen_index, chosen_text, chosen_by, chosen_at)
      VALUES ($1, $2, 'scout', 'request', 'Uowner', 'queued', $3::jsonb, 0, '送る相手：保育士（経験3年以上）', 'Uowner', now()) RETURNING id`,
     [org.id, j.id, JSON.stringify(['送る相手：保育士（経験3年以上）'])],
   );
   assert.ok(await completeRevision(t.db, { revisionId: rev.id, adminId: 'Uadmin', log: () => {} }));
-  const [dropped] = await t.db.query('SELECT status FROM scout_strategies');
-  assert.equal(dropped.status, 'dropped');
+  const statuses = (await t.db.query('SELECT status FROM scout_strategies ORDER BY id')).map((r) => r.status);
+  assert.deepEqual(statuses, ['dropped', 'dropped']);
   const [job] = await t.db.query('SELECT scout_plan FROM job_postings WHERE id = $1', [j.id]);
   assert.equal(job.scout_plan, '送る相手：保育士（経験3年以上）');
   const late = await send(pb('Uowner', `m=stg&s=${row.id}`), fetch);
   assert.equal(late[0].text, STRATEGY_TEXTS.dropped);
+});
 
-  // 作戦の形になっていない答え → 失敗にして、配信には入れない（月報などはそのまま送る）
-  await t.reset();
+test('つくれなかった作戦は見せない（月報などはそのまま送る）', async () => {
   await seed();
   const bad = apis(() => succeeded('すみません、つくれませんでした'));
   await runMonthly(t.db, { now: JAN2, env, log: () => {}, fetchImpl: bad, sleep: async () => {} });
