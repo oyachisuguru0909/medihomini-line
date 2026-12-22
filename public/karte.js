@@ -153,6 +153,7 @@
     state.brainReady = r.brainReady;
     state.tasks = r.tasks || null;
     state.scouts = r.scouts || state.scouts;
+    state.released = Boolean(r.released);
     if (!state.orgs.some((o) => o.id === state.orgId)) state.orgId = state.orgs[0]?.id ?? null;
     render();
   }
@@ -228,9 +229,34 @@
     );
   }
 
+  // ───── リリースの準備（RELEASED=true になるまで出す。読むだけ） ─────
+  function releaseCard() {
+    const out = h('div', {});
+    const btn = h('button', { type: 'button' }, 'リリースの準備を確かめる');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const { items } = await api('release');
+        const left = items.filter((i) => !i.ok).length;
+        out.replaceChildren(
+          h('p', {}, h('strong', {}, left ? `残り${left}つ` : 'すべてそろっています')),
+          h('ul', {}, items.map((i) => h('li', {}, `${i.ok ? '✅' : '⬜'} ${i.label}`, i.hint ? h('div', { class: 'muted' }, i.hint) : null))),
+        );
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return h('div', { class: 'card' }, h('details', {}, h('summary', {}, 'リリースの準備'),
+      h('p', { class: 'muted' }, 'Stripeの本番のキーとWebhook・規約の確定版・テスト用の契約・RELEASED などを確かめます（何も変えません）。'),
+      h('div', { class: 'row' }, btn), out));
+  }
+
   function render() {
     const app = $('app');
     app.replaceChildren();
+    if (!state.released) app.append(releaseCard());
     $('status').textContent = state.brainReady ? '' : '頭脳のキー（ANTHROPIC_API_KEY）がまだ設定されていないため、原稿はつくれません。カルテの入力はできます。';
     if (!state.orgs.length) {
       app.append(h('p', {}, 'まだ契約がありません。申し込みが入ると、ここに出ます。'));

@@ -45,9 +45,12 @@ function fakeApis({ prices = true, taxRates = true } = {}) {
     const call = { method: init.method, path: u.pathname, query: u.searchParams, body: new URLSearchParams(init.body ?? '') };
     stripeCalls.push(call);
     const json = (b, s = 200) => new Response(JSON.stringify(b), { status: s });
+    if (u.pathname === '/v1/prices' && init.method === 'POST') return json({ id: `price_new_${call.body.get('lookup_key')}` });
     if (u.pathname === '/v1/prices') {
       return json({ data: prices ? [{ id: 'price_m', lookup_key: 'medihomini_monthly' }, { id: 'price_s', lookup_key: 'medihomini_setup' }] : [] });
     }
+    if (u.pathname === '/v1/products' && init.method === 'POST') return json({ id: `prod_${call.body.get('metadata[medihomini]')}` });
+    if (u.pathname === '/v1/tax_rates' && init.method === 'POST') return json({ id: 'txr_new' });
     if (u.pathname === '/v1/tax_rates') {
       return json({ data: taxRates ? [{ id: 'txr_8', percentage: 8, inclusive: false, country: 'JP' }, { id: 'txr_10', percentage: 10, inclusive: false, country: 'JP' }] : [] });
     }
@@ -164,10 +167,28 @@ test('申し込み：規約に同意していない・古い規約のページ�
   assert.equal(stale.apis.stripeCalls.length, 0);
 });
 
-test('申し込み：Stripeに料金か税率がなければ、支払い画面をつくらない', async () => {
-  const res = await signup('Unew', { apis: fakeApis({ taxRates: false }) });
-  assert.equal(res.status, 500);
-  assert.equal(res.apis.stripeCalls.some((c) => c.path === '/v1/checkout/sessions'), false);
+test('申し込み：Stripeに料金と税率がなければ（本番に切り替えた直後）、決まった内容でつくってから支払い画面をつくる', async () => {
+  const res = await signup('Unew', { apis: fakeApis({ prices: false, taxRates: false }) });
+  assert.equal(res.status, 200);
+  const posts = res.apis.stripeCalls.filter((c) => c.method === 'POST');
+  const tax = posts.find((c) => c.path === '/v1/tax_rates');
+  assert.equal(tax.body.get('percentage'), '10');
+  assert.equal(tax.body.get('inclusive'), 'false');
+  assert.equal(tax.body.get('country'), 'JP');
+  const products = posts.filter((c) => c.path === '/v1/products').map((c) => c.body.get('name'));
+  assert.deepEqual(products.sort(), ['メディホー mini 月額', 'メディホー mini 着手金']);
+  const prices = posts.filter((c) => c.path === '/v1/prices');
+  const monthly = prices.find((c) => c.body.get('lookup_key') === 'medihomini_monthly');
+  assert.equal(monthly.body.get('unit_amount'), '9800');
+  assert.equal(monthly.body.get('currency'), 'jpy');
+  assert.equal(monthly.body.get('recurring[interval]'), 'month');
+  const setup = prices.find((c) => c.body.get('lookup_key') === 'medihomini_setup');
+  assert.equal(setup.body.get('unit_amount'), '30000');
+  assert.equal(setup.body.get('recurring[interval]'), null);
+  const create = res.apis.stripeCalls.find((c) => c.path === '/v1/checkout/sessions');
+  assert.equal(create.body.get('line_items[0][price]'), 'price_new_medihomini_monthly');
+  assert.equal(create.body.get('line_items[0][tax_rates][0]'), 'txr_new');
+  assert.equal(create.body.get('line_items[1][price]'), 'price_new_medihomini_setup');
 });
 
 test('支払い完了：契約・事業所・代表者をつくり、会員用メニューに切り替えて、LINEでお知らせする', async () => {
